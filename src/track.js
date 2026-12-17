@@ -806,8 +806,9 @@ function wall(samples, lat, height, depth, vTiles, flipU = false) {
     const s = samples[i % n];
     const uRaw = (i / n) * vTiles;
     const u = flipU ? vTiles - uRaw : uRaw;
-    const px = s.p.x + s.r.x * lat;
-    const pz = s.p.z + s.r.z * lat;
+    const latI = latOf(lat, i % n);
+    const px = s.p.x + s.r.x * latI;
+    const pz = s.p.z + s.r.z * latI;
     const top = s.p.y + height;
     // sink the bottom edge below ground so the barrier never floats on hills
     const bottom = Math.min(s.p.y - 0.35, -0.6);
@@ -856,6 +857,17 @@ export function elevationAtLap(u, hills, lapLen) {
 // boost pads: a glowing strip in the middle of the road
 export const BOOST_LENGTH = 9;
 export const BOOST_HALF_WIDTH = 3.4;
+
+// pit lane: peels off the track before the start line, runs past the pit building,
+// then rejoins after it. Distances are metres before (negative) or after the line.
+const PIT_ENTRY = 80;
+const PIT_EXIT = 112;
+const PIT_BOX_FROM = 4;
+const PIT_BOX_TO = 64;
+const PIT_TAPER = 42;
+const PIT_INNER_OFFSET = 1.3;
+const PIT_WIDTH = 4.6;
+const NO_PIT = Object.freeze({ active: false, f: 0, inner: 0, outer: 0, box: false });
 
 export class Track {
   /* layout: { jumps, hills: [{ u, h }], boosts, scenery }; every position is a lap fraction */
@@ -917,6 +929,11 @@ export class Track {
     }
     this.outsideSide = area2 >= 0 ? 1 : -1;
     this.insideSide = -this.outsideSide;
+    this.pitSide = this.choosePitSide();
+    // keep scenery walls simple: Daytona opens its inner wall for the pit lane,
+    // Mountain opens the outer stone parapet and cliff slope beside the lane
+    if (this.scenery === 'daytona') this.pitSide = this.insideSide;
+    else if (this.scenery === 'mountain') this.pitSide = this.outsideSide;
 
     // each jump is given as a lap fraction for the ramp centre; store where its ramp starts
     this.jumps = (jumps || [])
@@ -931,6 +948,88 @@ export class Track {
     this.group = new THREE.Group();
     this.group.name = 'circuit';
     this.build();
+  }
+
+  /* Put the pit lane on the side of the start straight with the most free space. */
+  choosePitSide() {
+    const n = this.count;
+    const S = this.samples;
+    const skip = Math.ceil(75 / this.spacing);
+    const tests = [];
+    for (let k = -20; k <= 60; k += 8) tests.push(((k + n) % n));
+    let best = this.outsideSide;
+    let bestScore = -1;
+    for (const side of [this.outsideSide, this.insideSide]) {
+      let minD = Infinity;
+      for (const i of tests) {
+        const s = S[i];
+        for (let lat = this.halfWidth + 5; lat <= this.halfWidth + 11; lat += 3) {
+          const px = s.p.x + s.r.x * side * lat;
+          const pz = s.p.z + s.r.z * side * lat;
+          for (let j = 0; j < n; j += 3) {
+            const gap = Math.abs(i - j);
+            if (Math.min(gap, n - gap) < skip) continue;
+            const dx = px - S[j].p.x;
+            const dz = pz - S[j].p.z;
+            const d = dx * dx + dz * dz;
+            if (d < minD) minD = d;
+          }
+        }
+      }
+      if (minD > bestScore) {
+        bestScore = minD;
+        best = side;
+      }
+    }
+    return best;
+  }
+
+  /* Pit lane geometry at lap distance s: how open the lane is and its lateral edges. */
+  pitInfoAt(s) {
+    const L = this.length;
+    const x = ((s % L) + L) % L;
+    let sd;
+    if (x >= L - PIT_ENTRY) sd = x - L;
+    else if (x <= PIT_EXIT) sd = x;
+    else return NO_PIT;
+    let f;
+    if (sd < -PIT_ENTRY + PIT_TAPER) f = clamp((sd + PIT_ENTRY) / PIT_TAPER, 0, 1);
+    else if (sd > PIT_BOX_TO) f = clamp((PIT_EXIT - sd) / (PIT_EXIT - PIT_BOX_TO), 0, 1);
+    else f = 1;
+    f = f * f * (3 - 2 * f);
+    const inner = this.halfWidth + PIT_INNER_OFFSET * f;
+    const outer = inner + PIT_WIDTH * f;
+    return {
+      active: f > 0.001,
+      f,
+      inner,
+      outer,
+      box: sd >= PIT_BOX_FROM && sd <= PIT_BOX_TO,
+    };
+  }
+
+  /* True when a point at distance s and lateral offset lat is on the pit lane. */
+  inPit(s, lat) {
+    const p = this.pitInfoAt(s);
+    if (!p.active) return false;
+    const l = lat * this.pitSide;
+    return l >= p.inner - 0.3 && l <= p.outer + 0.3;
+  }
+
+  /* How far a wall must move outward at sample i to clear the pit lane. */
+  pitExtra(i) {
+    const p = this.pitInfoAt(i * this.spacing);
+    return p.active ? Math.max(0, p.outer + 0.35 - this.limit) : 0;
+  }
+
+  /* Signed lateral offsets for a full-loop strip: walls swing out around the pit lane. */
+  sideLatArray(side, base = this.limit, offset = 0) {
+    const arr = new Float32Array(this.count);
+    for (let i = 0; i < this.count; i++) {
+      const lat = base + (side === this.pitSide ? this.pitExtra(i) : 0);
+      arr[i] = side * lat + offset;
+    }
+    return arr;
   }
 
   /* Road height at a distance along the flat loop: a gentle roll plus the drawn hills. */
@@ -1398,6 +1497,27 @@ export class Track {
     road.receiveShadow = true;
     this.group.add(road);
 
+    // pit lane strip alongside the start straight
+    const pitLatA = new Float32Array(this.count);
+    const pitLatB = new Float32Array(this.count);
+    let hasPit = false;
+    for (let i = 0; i < this.count; i++) {
+      const p = this.pitInfoAt(samples[i].u * this.length);
+      if (p.active) {
+        hasPit = true;
+        pitLatA[i] = this.pitSide * p.inner;
+        pitLatB[i] = this.pitSide * p.outer;
+      } else {
+        pitLatA[i] = this.pitSide * hw;
+        pitLatB[i] = this.pitSide * hw;
+      }
+    }
+    if (hasPit) {
+      const pitRoad = new THREE.Mesh(ribbon(samples, pitLatA, pitLatB, 0.045, 0.045, this.length / 16), this.roadMat);
+      pitRoad.receiveShadow = true;
+      this.group.add(pitRoad);
+    }
+
     this.kerbMat = new THREE.MeshStandardMaterial({
       vertexColors: !isMountain,
       map: isMountain ? maps.mountainShoulder : null,
@@ -1499,7 +1619,25 @@ export class Track {
         side: THREE.DoubleSide,
       });
       for (const side of [1, -1]) {
-        const lat = side * this.limit;
+        let lat = side * this.limit;
+        let railA = lat - 0.14;
+        let railB = lat + 0.14;
+        if (side === this.pitSide) {
+          // the wall swings outward around the pit lane and back in at both ends
+          const wallLat = new Float32Array(this.count);
+          const rA = new Float32Array(this.count);
+          const rB = new Float32Array(this.count);
+          for (let i = 0; i < this.count; i++) {
+            const pi = this.pitInfoAt(samples[i].u * this.length);
+            const out = side * Math.max(this.limit, pi.active ? pi.outer + 0.35 : this.limit);
+            wallLat[i] = out;
+            rA[i] = out - 0.14;
+            rB[i] = out + 0.14;
+          }
+          lat = wallLat;
+          railA = rA;
+          railB = rB;
+        }
         // the inside face of one wall is a back face, so flip its texture to keep the logo readable
         const geo = wall(samples, lat, 0.95, 0.3, this.length / 4, side < 0);
         const mesh = new THREE.Mesh(geo, barrierMat);
@@ -1508,7 +1646,7 @@ export class Track {
         this.group.add(mesh);
 
         const rail = new THREE.Mesh(
-          ribbon(samples, lat - 0.14, lat + 0.14, 0.96, 0.96, this.length / 4),
+          ribbon(samples, railA, railB, 0.96, 0.96, this.length / 4),
           railMat,
         );
         this.group.add(rail);
@@ -1540,13 +1678,15 @@ export class Track {
       roughness: 0.42,
       metalness: 0.8,
     });
+    // posts stand outside the pit lane on the pit side so cars can drive under the gantry
+    const postLat = hw + 6.6;
     for (const sx of [-1, 1]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.45, 6.2, 0.45), steel);
-      post.position.set(sx * (hw + 1.6), 3.1, 0);
+      post.position.set(sx * postLat, 3.1, 0);
       post.castShadow = true;
       startGroup.add(post);
     }
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 4.1, 0.8, 0.7), steel);
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(postLat * 2 + 0.9, 0.8, 0.7), steel);
     beam.position.y = 6.2;
     beam.castShadow = true;
     startGroup.add(beam);
@@ -1661,8 +1801,8 @@ export class Track {
 
     // pick building spots first: clear of every part of the circuit, close to the start
     this.footprints = [];
-    const pitSpot = this.placeBuilding(0.015, -1, 26, hw + 6.5, hw + 19.5);
-    const standSpot = this.placeBuilding(0.02, 1, 22.5, hw + 14.5, hw + 28.5);
+    const pitSpot = this.placeBuilding(0.015, this.pitSide, 26, hw + 6.5, hw + 19.5);
+    const standSpot = this.placeBuilding(0.02, -this.pitSide, 22.5, hw + 14.5, hw + 28.5);
     const inKeepOut = (x, z) => this.inFootprint(x, z, 4);
 
     const spots = [];
@@ -2075,18 +2215,27 @@ export class Track {
       metalness: 0.5,
       side: THREE.DoubleSide,
     });
-    const inWall = new THREE.Mesh(wall(samples, inSide * lim, 0.95, 0.3, this.length / 4, inSide < 0), wallMat);
+    // the inner wall and rail swing out around the pit lane
+    const inLat = this.sideLatArray(inSide);
+    const inWall = new THREE.Mesh(wall(samples, inLat, 0.95, 0.3, this.length / 4, inSide < 0), wallMat);
     inWall.castShadow = true;
     inWall.receiveShadow = true;
     this.group.add(inWall);
-    this.group.add(new THREE.Mesh(ribbon(samples, inSide * lim - 0.14, inSide * lim + 0.14, 0.96, 0.96, this.length / 4), railMat));
+    this.group.add(new THREE.Mesh(
+      ribbon(samples, this.sideLatArray(inSide, lim, -0.14), this.sideLatArray(inSide, lim, 0.14), 0.96, 0.96, this.length / 4),
+      railMat,
+    ));
 
-    // outer taller SAFER barrier + coping rail
-    const outWall = new THREE.Mesh(wall(samples, outSide * lim, 1.32, 0.36, this.length / 4, outSide < 0), wallMat);
+    // outer taller SAFER barrier + coping rail (clear of the pit lane)
+    const outLat = this.sideLatArray(outSide);
+    const outWall = new THREE.Mesh(wall(samples, outLat, 1.32, 0.36, this.length / 4, outSide < 0), wallMat);
     outWall.castShadow = true;
     outWall.receiveShadow = true;
     this.group.add(outWall);
-    this.group.add(new THREE.Mesh(ribbon(samples, outSide * lim - 0.16, outSide * lim + 0.16, 1.33, 1.33, this.length / 4), railMat));
+    this.group.add(new THREE.Mesh(
+      ribbon(samples, this.sideLatArray(outSide, lim, -0.16), this.sideLatArray(outSide, lim, 0.16), 1.33, 1.33, this.length / 4),
+      railMat,
+    ));
 
     // curved catchfence above the entire outer SAFER wall
     const stride = Math.max(1, Math.floor(this.count / 340));
@@ -2344,7 +2493,7 @@ export class Track {
 
     // infield structures: pit garages + giant painted Daytona-style turf emblem
     this.footprints = [];
-    const pitSpot = this.placeBuilding(0.015, inSide, 26, hw + 6.5, hw + 19.5);
+    const pitSpot = this.placeBuilding(0.015, this.pitSide, 26, hw + 6.5, hw + 19.5);
     if (pitSpot) this.addPitBuilding(pitSpot, hw);
 
     const logoSpot = this.placeBuilding(0.32, inSide, 20, hw + 14, hw + 40);
@@ -2429,25 +2578,25 @@ export class Track {
     const stoneIdx = [];
     const allSlices = [];
     for (let i = 0; i < n; i++) allSlices.push(i);
-    // inner face
+    // inner face (swings outward around the pit lane)
     this.appendSweptStrip(
       stonePos, stoneUv, stoneIdx, allSlices, outSide,
-      (_i, s) => ({ lat: lim, y: s.p.y - 0.5 }),
-      (_i, s) => ({ lat: lim, y: s.p.y + 0.78 }),
+      (i, s) => ({ lat: lim + this.pitExtra(i), y: s.p.y - 0.5 }),
+      (i, s) => ({ lat: lim + this.pitExtra(i), y: s.p.y + 0.78 }),
       1 / 4.2, 0, 1,
     );
     // top coping face
     this.appendSweptStrip(
       stonePos, stoneUv, stoneIdx, allSlices, outSide,
-      (_i, s) => ({ lat: lim - 0.04, y: s.p.y + 0.78 }),
-      (_i, s) => ({ lat: lim + 0.68, y: s.p.y + 0.78 }),
+      (i, s) => ({ lat: lim + this.pitExtra(i) - 0.04, y: s.p.y + 0.78 }),
+      (i, s) => ({ lat: lim + this.pitExtra(i) + 0.68, y: s.p.y + 0.78 }),
       1 / 4.2, 0.78, 1.0,
     );
     // outer wall face sunk down into the cliff slope
     this.appendSweptStrip(
       stonePos, stoneUv, stoneIdx, allSlices, outSide,
-      (_i, s) => ({ lat: lim + 0.64, y: s.p.y + 0.78 }),
-      (_i, s) => ({ lat: lim + 0.64, y: s.p.y - 2.8 }),
+      (i, s) => ({ lat: lim + this.pitExtra(i) + 0.64, y: s.p.y + 0.78 }),
+      (i, s) => ({ lat: lim + this.pitExtra(i) + 0.64, y: s.p.y - 2.8 }),
       1 / 4.2, 0, 1,
     );
     const stoneGeo = new THREE.BufferGeometry();
@@ -2492,7 +2641,8 @@ export class Track {
       for (let r = 0; r <= slopeRows; r++) {
         const f = r / slopeRows;
         // steep rocky drop near the road, flaring smoothly out to the valley floor
-        const lat = lim + 0.55 + Math.pow(f, 1.35) * reach;
+        // (the pit lane pushes the start of the slope outward)
+        const lat = lim + 0.55 + this.pitExtra(i) + Math.pow(f, 1.35) * reach;
         const dropFrac = Math.pow(f, 0.72);
         let y = s.p.y - 0.35 + (targetY - (s.p.y - 0.35)) * dropFrac;
         const wx = s.p.x + s.r.x * (outSide * lat);
@@ -2776,16 +2926,17 @@ export class Track {
     // 6. Roadside reflective bollards along the stone parapet for evening/rain visibility
     const bollardStep = Math.max(1, Math.round(24 / this.spacing));
     const bollards = [];
-    for (let i = 0; i < n; i += bollardStep) bollards.push(samples[i]);
+    for (let i = 0; i < n; i += bollardStep) bollards.push({ s: samples[i], i });
     const postGeo = new THREE.BoxGeometry(0.14, 0.45, 0.14);
     const refGeo = new THREE.BoxGeometry(0.16, 0.12, 0.16);
     const postMat = new THREE.MeshStandardMaterial({ color: 0x3b352e, roughness: 0.9 });
     const postMesh = new THREE.InstancedMesh(postGeo, postMat, bollards.length);
     const refMesh = new THREE.InstancedMesh(refGeo, this.lampMat, bollards.length);
     const dummy = new THREE.Object3D();
-    bollards.forEach((s, idx) => {
-      const bx = s.p.x + s.r.x * outSide * (lim + 0.32);
-      const bz = s.p.z + s.r.z * outSide * (lim + 0.32);
+    bollards.forEach(({ s, i }, idx) => {
+      const bLat = lim + 0.32 + this.pitExtra(i);
+      const bx = s.p.x + s.r.x * outSide * bLat;
+      const bz = s.p.z + s.r.z * outSide * bLat;
       const yaw = Math.atan2(s.t.x, s.t.z);
       dummy.position.set(bx, s.p.y + 0.92, bz);
       dummy.rotation.set(0, yaw, 0);
@@ -2820,7 +2971,7 @@ export class Track {
       const reach = outReach[sliceIds[i]];
       if (reach < 18) continue;
       const f = 0.08 + Math.random() * 0.88;
-      const lat = lim + 0.55 + Math.pow(f, 1.35) * reach;
+      const lat = lim + 0.55 + this.pitExtra(sliceIds[i]) + Math.pow(f, 1.35) * reach;
       const targetY = Math.max(-85, s.p.y - reach * 0.85);
       const y = s.p.y - 0.35 + (targetY - (s.p.y - 0.35)) * Math.pow(f, 0.72);
       const wx = s.p.x + s.r.x * (outSide * lat) + (Math.random() - 0.5) * 8;

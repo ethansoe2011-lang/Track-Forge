@@ -18,6 +18,12 @@ export const MAX_LAUNCH = 10; // m/s of upward speed off a ramp lip
 const BOOST_TIME = 1.5;      // seconds of push after a boost pad
 const BOOST_ACC = 15;
 const BOOST_TOP = 0.14;      // extra top speed at full boost
+const PIT_SPEED = 24;        // m/s, about 86 km/h, in the pit lane
+const REPAIR_TIME = 4;       // seconds to repair full damage at a stop
+// damage slows the car: at full damage it loses this share of each trait
+export const DAMAGE_POWER = 0.42;
+export const DAMAGE_TOP = 0.28;
+export const DAMAGE_GRIP = 0.34;
 
 export class CarPhysics {
   /* spec: small multipliers from the garage car { power, topSpeed, grip } */
@@ -42,6 +48,11 @@ export class CarPhysics {
     this.rampVy = 0;       // upward speed the ramp gives this frame; used at the lip
     this.pitch = 0;        // nose-up angle from ramps and flight
     this.boost = 0;        // seconds of boost left
+    this.damage = 0;       // 0..1 crash damage
+    this.damageEnabled = true;
+    this.inPit = false;
+    this.pitBox = false;
+    this.repairing = false;
     // one-frame events for sound and effects; read and cleared by the game loop
     this.events = { hit: 0, land: 0, boost: false, takeoff: false };
     this.info = track.nearest(new THREE.Vector3(track.samples[0].p.x, 0, track.samples[0].p.z));
@@ -73,14 +84,33 @@ export class CarPhysics {
     this.rampVy = 0;
     this.pitch = 0;
     this.boost = 0;
+    this.damage = 0;
+    this.inPit = false;
+    this.pitBox = false;
+    this.repairing = false;
     this.info = track.nearest(this.pos, idx);
+  }
+
+  setDamageEnabled(on) {
+    this.damageEnabled = !!on;
+    if (!on) this.damage = 0;
+  }
+
+  addDamage(amount) {
+    if (!this.damageEnabled || !(amount > 0)) return;
+    this.damage = clamp(this.damage + amount, 0, 1);
+  }
+
+  /* How far the body reaches sideways at this heading. */
+  bodyReach(info) {
+    const rel = this.yaw - Math.atan2(info.tx, info.tz);
+    const reach = Math.abs(Math.sin(rel)) * HALF_LENGTH + Math.abs(Math.cos(rel)) * HALF_WIDTH;
+    return Math.min(reach, HALF_LENGTH);
   }
 
   /* Furthest the centre may go from the centre line before a body corner meets the wall. */
   wallLimit(info) {
-    const rel = this.yaw - Math.atan2(info.tx, info.tz);
-    const reach = Math.abs(Math.sin(rel)) * HALF_LENGTH + Math.abs(Math.cos(rel)) * HALF_WIDTH;
-    return this.track.limit - Math.min(reach, HALF_LENGTH);
+    return this.track.limit - this.bodyReach(info);
   }
 
   update(dt, input) {
@@ -98,16 +128,22 @@ export class CarPhysics {
     const near = track.nearest(this.pos, this.hint);
     this.hint = near.index;
     const air = this.air;
-    const off = !air && Math.abs(near.lateral) > hw + 1.1;
+    const inPit = !air && track.inPit(near.s, near.lateral);
+    const off = !air && !inPit && Math.abs(near.lateral) > hw + 1.1;
     const drag = DRAG + (off ? 1.1 : 0);
+    this.inPit = inPit;
+    const dmg = this.damageEnabled ? this.damage : 0;
+    const powerMul = 1 - DAMAGE_POWER * dmg;
+    const topMul = 1 - DAMAGE_TOP * dmg;
+    const gripMul = 1 - DAMAGE_GRIP * dmg;
 
     // engine, brake, reverse (wheels do nothing in the air)
     let drive = 0;
     if (air) {
       // no drive or brake while flying
     } else if (input.throttle) {
-      const ratio = clamp(Math.max(vf, 0) / this.maxSpeed, 0, 1);
-      drive += ENGINE * this.power * (1 - ratio * ratio) * (off ? 0.55 : 1);
+      const ratio = clamp(Math.max(vf, 0) / (this.maxSpeed * topMul), 0, 1);
+      drive += ENGINE * this.power * powerMul * (1 - ratio * ratio) * (off ? 0.55 : 1);
     }
     const boostK = Math.min(1, this.boost / 0.6);
     if (boostK > 0 && !air) drive += BOOST_ACC * boostK;
@@ -126,7 +162,7 @@ export class CarPhysics {
     const steerAngle = this.steer * 0.35 * (1 - 0.45 * speedNorm);
     let yawRate = (vf / WHEELBASE) * Math.tan(steerAngle);
     // a drift lets the tail swing round much faster than grip alone allows
-    const maxYaw = (MAX_LAT_ACC * this.grip * (1 + 1.1 * this.slip)) / Math.max(Math.abs(vf), 6);
+    const maxYaw = (MAX_LAT_ACC * this.grip * gripMul * (1 + 1.1 * this.slip)) / Math.max(Math.abs(vf), 6);
     yawRate *= 1 + 1.1 * this.slip;
     yawRate = clamp(yawRate, -maxYaw, maxYaw);
     if (off) yawRate *= 0.8;
@@ -157,7 +193,16 @@ export class CarPhysics {
 
     // speed limits
     const forward = this.vel.x * Math.sin(this.yaw) + this.vel.z * Math.cos(this.yaw);
-    const maxFwd = this.maxSpeed * (off ? 0.85 : 1) * (1 + BOOST_TOP * boostK);
+    let maxFwd = this.maxSpeed * topMul * (off ? 0.85 : 1) * (1 + BOOST_TOP * boostK);
+    if (inPit) {
+      // pit lane speed limiter: ease the car down to the limit, then hold it
+      if (forward > PIT_SPEED) {
+        const cut = Math.min(forward - PIT_SPEED, (forward - PIT_SPEED) * Math.min(1, dt * 2.6) + 14 * dt);
+        this.vel.x -= Math.sin(this.yaw) * cut;
+        this.vel.z -= Math.cos(this.yaw) * cut;
+      }
+      maxFwd = Math.min(maxFwd, PIT_SPEED);
+    }
     if (forward > maxFwd) {
       this.vel.x -= Math.sin(this.yaw) * (forward - maxFwd);
       this.vel.z -= Math.cos(this.yaw) * (forward - maxFwd);
@@ -167,9 +212,14 @@ export class CarPhysics {
       this.vel.z -= Math.cos(this.yaw) * excess;
     }
 
-    // barrier collision
+    // barrier collision (the wall opens out beside the pit lane)
     let n2 = track.nearest(this.pos, this.hint);
-    const wallLat = this.wallLimit(n2);
+    const reach = this.bodyReach(n2);
+    let wallLat = track.limit - reach;
+    const pit = track.pitInfoAt(n2.s);
+    if (Math.sign(n2.lateral) === track.pitSide && pit.active) {
+      wallLat = Math.max(wallLat, pit.outer - reach);
+    }
     if (Math.abs(n2.lateral) > wallLat) {
       const side = Math.sign(n2.lateral);
       this.pos.x = n2.x + n2.rx * wallLat * side;
@@ -179,9 +229,10 @@ export class CarPhysics {
       if (outward > 0) {
         this.vel.x -= n2.rx * outward * side;
         this.vel.z -= n2.rz * outward * side;
-        this.vel.multiplyScalar(0.72);
-        this.collide = Math.min(0.4, 0.12 + outward * 0.02);
+        this.vel.multiplyScalar(0.62);
+        this.collide = Math.min(0.45, 0.14 + outward * 0.022);
         this.events.hit = Math.max(this.events.hit, outward);
+        if (outward > 5) this.addDamage(clamp((outward - 4) * 0.012, 0.01, 0.32));
       }
       this.hint = n2.index;
       n2 = track.nearest(this.pos, this.hint);
@@ -208,8 +259,9 @@ export class CarPhysics {
         this.vy = 0;
         this.air = false;
         if (impact > 5) {
-          this.collide = Math.max(this.collide, Math.min(0.3, impact * 0.025));
-          this.vel.multiplyScalar(0.96);
+          this.collide = Math.max(this.collide, Math.min(0.35, impact * 0.03));
+          this.vel.multiplyScalar(0.9);
+          if (impact > 9) this.addDamage(clamp((impact - 8) * 0.006, 0, 0.1));
         }
         this.events.land = Math.max(this.events.land, impact);
       }
@@ -230,7 +282,15 @@ export class CarPhysics {
     this.pitch += (pitchTarget - this.pitch) * Math.min(1, dt * (this.air ? 3 : 20));
     this.hint = n2.index;
     this.info = n2;
-    this.offTrack = Math.abs(n2.lateral) > hw + 1.1;
+
+    // pit box: a slow or stopped car repairs its damage
+    const pitNow = track.pitInfoAt(n2.s);
+    this.inPit = !this.air && track.inPit(n2.s, n2.lateral);
+    this.offTrack = !this.inPit && Math.abs(n2.lateral) > hw + 1.1;
+    this.pitBox = this.inPit && pitNow.box;
+    const speedNow = this.vel.length();
+    this.repairing = this.pitBox && speedNow < 9 && this.damageEnabled && this.damage > 0.001;
+    if (this.repairing) this.damage = Math.max(0, this.damage - dt / REPAIR_TIME);
 
     // boost pads refill the push; it fades out over BOOST_TIME
     if (!this.air && track.boostAt(n2.s, n2.lateral)) {

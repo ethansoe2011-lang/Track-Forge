@@ -188,6 +188,13 @@
         <button type="button" data-scenery="mountain">Mountain</button>
       </div>
       <p class="hint" id="sceneryHint">Grass, trees and one grandstand.</p>
+
+      <p class="eyebrow tool-sep">COLLISION DAMAGE</p>
+      <div class="seg" id="damageSeg">
+        <button type="button" data-damage="on" class="is-active">On</button>
+        <button type="button" data-damage="off">Off</button>
+      </div>
+      <p class="hint" id="damageHint">Crashes damage your car and cut its power. Repair in the pit lane.</p>
     </aside>
 
     <div class="menu-bar">
@@ -219,6 +226,7 @@
       <div class="stat"><span>BEST</span><b id="bestTime">--:--.---</b></div>
       <div class="stat"><span>LAST</span><b id="lastTime">--:--.---</b></div>
       <div class="stat"><span>CAM</span><b id="camMode">CHASE</b></div>
+      <div class="stat"><span>DMG</span><b id="damagePct">0%</b></div>
       <div class="sectors" id="sectors">
         <div class="sector"><span>S1</span><b>--.---</b></div>
         <div class="sector"><span>S2</span><b>--.---</b></div>
@@ -239,6 +247,7 @@
     <div id="toast" class="toast"></div>
     <div id="partyHud" class="party-hud" hidden></div>
     <div id="offTrack" class="off-track">OFF TRACK</div>
+    <div id="pitStatus" class="pit-status" hidden></div>
     <div class="controls">W / ↑ throttle · S / ↓ brake · A D steer · SPACE drift · B look back · 1 camera · R restart · ESC menu</div>
   </div>
 

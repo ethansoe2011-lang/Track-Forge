@@ -469,6 +469,28 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 
 .off-track.show { opacity: 1; }
 
+.pit-status {
+  position: absolute;
+  left: 50%;
+  bottom: 28%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 4px;
+  background: rgba(12, 18, 24, 0.72);
+  border: 1px solid rgba(110, 210, 255, 0.5);
+  color: #cdeeff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pit-status.repairing {
+  border-color: rgba(60, 230, 140, 0.65);
+  color: #b8ffd8;
+}
+
 .toast {
   position: absolute;
   left: 50%;

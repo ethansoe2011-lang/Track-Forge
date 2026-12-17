@@ -1444,9 +1444,100 @@ export function createCar(paintHex, options = {}) {
 
   if (opts.livery !== 'none') applyLivery(ctx);
 
+  /* ── Crash damage: dents and scuffs on the shell, plus smoke from the bonnet ── */
+  const damageGroup = new THREE.Group();
+  damageGroup.name = 'damage';
+  group.add(damageGroup);
+  group.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(group);
+  const bodyLen = Math.max(1, box.max.z - box.min.z);
+  const bodyWid = Math.max(1, box.max.x - box.min.x);
+  const bodyHgt = Math.max(0.6, box.max.y - box.min.y);
+  const centerX = (box.max.x + box.min.x) / 2;
+  const dentMat = new THREE.MeshStandardMaterial({
+    color: 0x141619,
+    roughness: 0.85,
+    metalness: 0.25,
+    transparent: true,
+    opacity: 0.9,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const scratchMat = new THREE.MeshStandardMaterial({
+    color: 0x8b8f93,
+    roughness: 0.45,
+    metalness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+  });
+  const rayDown = new THREE.Raycaster();
+  const down = new THREE.Vector3(0, -1, 0);
+  const topY = (x, z) => {
+    rayDown.set(new THREE.Vector3(x, box.max.y + 3, z), down);
+    const hits = ctx.shell.length ? rayDown.intersectObjects(ctx.shell, false) : [];
+    return hits.length ? hits[0].point.y : box.min.y + bodyHgt * 0.32;
+  };
+  const dents = [];
+  const addDent = (x, z, sx, sz, threshold, mat = dentMat) => {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 6), mat);
+    const y = topY(x, z);
+    mesh.position.set(x, y + 0.014, z);
+    mesh.scale.set(Math.max(0.08, sx), 0.028 + threshold * 0.05, Math.max(0.08, sz));
+    mesh.rotation.y = (threshold * 7.3) % 1.2 - 0.6;
+    mesh.visible = false;
+    damageGroup.add(mesh);
+    dents.push({ mesh, threshold });
+  };
+  const frontZ = box.max.z;
+  const dentsDefs = [
+    [centerX + bodyWid * 0.08, frontZ - bodyLen * 0.10, bodyWid * 0.30, bodyLen * 0.045, 0.10],
+    [centerX - bodyWid * 0.16, frontZ - bodyLen * 0.18, bodyWid * 0.24, bodyLen * 0.04, 0.20],
+    [centerX + bodyWid * 0.22, frontZ - bodyLen * 0.27, bodyWid * 0.20, bodyLen * 0.05, 0.33],
+    [centerX - bodyWid * 0.05, frontZ - bodyLen * 0.36, bodyWid * 0.32, bodyLen * 0.055, 0.46],
+    [centerX + bodyWid * 0.14, frontZ - bodyLen * 0.48, bodyWid * 0.26, bodyLen * 0.06, 0.60],
+    [centerX - bodyWid * 0.20, frontZ - bodyLen * 0.60, bodyWid * 0.30, bodyLen * 0.06, 0.74],
+    [centerX, frontZ - bodyLen * 0.72, bodyWid * 0.34, bodyLen * 0.07, 0.86],
+  ];
+  for (const [x, z, sx, sz, t] of dentsDefs) addDent(x, z, sx, sz, t);
+  // pale scrapes across the front corners, then dark side scuffs
+  addDent(centerX + bodyWid * 0.26, frontZ - bodyLen * 0.04, bodyWid * 0.16, bodyLen * 0.025, 0.28, scratchMat);
+  addDent(centerX - bodyWid * 0.26, frontZ - bodyLen * 0.04, bodyWid * 0.16, bodyLen * 0.025, 0.5, scratchMat);
+  for (const side of [1, -1]) {
+    for (const [frac, t] of [[0.22, 0.24], [0.48, 0.55]]) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.03, bodyHgt * 0.22, bodyLen * 0.14), dentMat);
+      mesh.position.set(centerX + side * (bodyWid / 2 + 0.012), box.min.y + bodyHgt * 0.48, frontZ - bodyLen * frac);
+      mesh.visible = false;
+      damageGroup.add(mesh);
+      dents.push({ mesh, threshold: t });
+    }
+  }
+  // bonnet smoke that rises and fades; shown once the damage is heavy
+  const smoke = new THREE.Group();
+  const smokeMat = new THREE.MeshBasicMaterial({
+    color: 0x24262a,
+    transparent: true,
+    opacity: 0.4,
+    depthWrite: false,
+  });
+  const smokeGeo = new THREE.SphereGeometry(0.28, 8, 6);
+  const smokePuffs = [];
+  const smokeX = centerX;
+  const smokeY = topY(centerX, frontZ - bodyLen * 0.22) + 0.12;
+  const smokeZ = frontZ - bodyLen * 0.22;
+  for (let i = 0; i < 6; i++) {
+    const puff = new THREE.Mesh(smokeGeo, smokeMat.clone());
+    puff.visible = false;
+    smokePuffs.push({ mesh: puff, baseX: (i % 2 ? 1 : -1) * 0.18 * (0.5 + (i % 3) * 0.4), phase: i / 6 });
+    smoke.add(puff);
+  }
+  smoke.visible = false;
+  damageGroup.add(smoke);
+
   const wheels = ctx.wheels;
   const { headMat, drlMat, tailMat } = m;
-  const state = { spin: 0, brake: false, night: false };
+  const state = { spin: 0, brake: false, night: false, damage: 0, smokeTime: 0 };
 
   function update(dt, speed, steer) {
     for (const w of wheels) {
@@ -1456,6 +1547,34 @@ export function createCar(paintHex, options = {}) {
     if (ctx.steeringWheel) ctx.steeringWheel.rotation.z = -steer * 1.35;
     tailMat.emissiveIntensity = state.brake ? 4.2 : (state.night ? 2.0 : 0.9);
     state.spin += speed * dt;
+    if (smoke.visible) {
+      state.smokeTime += dt;
+      for (const p of smokePuffs) {
+        const k = (state.smokeTime * 0.9 + p.phase) % 1;
+        p.mesh.visible = true;
+        p.mesh.position.set(
+          smokeX + p.baseX + Math.sin(k * 6 + p.phase * 9) * 0.22,
+          smokeY + k * 1.7,
+          smokeZ - k * 0.8,
+        );
+        const sc = 0.45 + k * 1.9;
+        p.mesh.scale.setScalar(sc);
+        p.mesh.material.opacity = 0.42 * (1 - k) * Math.min(1, state.damage * 1.6);
+      }
+    }
+  }
+
+  function setDamage(level) {
+    const d = Math.max(0, Math.min(1, Number(level) || 0));
+    state.damage = d;
+    for (const dent of dents) dent.mesh.visible = dent.threshold <= d + 1e-4;
+    smoke.visible = d > 0.42;
+    if (!smoke.visible) for (const p of smokePuffs) p.mesh.visible = false;
+    for (const p of paints) {
+      p.roughness = 0.16 + d * 0.5;
+      p.clearcoatRoughness = 0.025 + d * 0.5;
+    }
+    damageGroup.visible = d > 0.001;
   }
 
   return {
@@ -1466,6 +1585,7 @@ export function createCar(paintHex, options = {}) {
     eye: ctx.eye,
     spec: (CAR_BODIES.find((b) => b.id === opts.body) || CAR_BODIES[0]).spec,
     setBrake(on) { state.brake = on; },
+    setDamage,
     setPaint(hex) { for (const p of paints) p.color.set(hex); },
     // from the hood camera the nose lamps (and the formula's helmet and halo) clutter the view
     setFirstPerson(on) { for (const mesh of ctx.fpHide) mesh.visible = !on; },

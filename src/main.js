@@ -94,6 +94,10 @@ const btnCreateParty = $('btnCreateParty');
 const btnJoinParty = $('btnJoinParty');
 const partyHudEl = $('partyHud');
 const camModeEl = $('camMode');
+const damageSeg = $('damageSeg');
+const damageHint = $('damageHint');
+const damagePctEl = $('damagePct');
+const pitStatusEl = $('pitStatus');
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TOTAL_LAPS = 3;
@@ -126,6 +130,8 @@ const MAX_BOOSTS = 8;
 const BOOST_GAP = 30;
 let carConfig = loadCarConfig();
 let paint = carConfig.paint;
+const CAR_CIRCLES = [-1.3, 0, 1.3];
+const CAR_GAP = 2.0;
 // the community track being raced, if any: { id, name }
 let raceSource = null;
 let cameraMode = 'chase';
@@ -210,17 +216,24 @@ const SCENERY_NOTES = {
   mountain: 'Cliffside granite wall, stone parapet and deep alpine valley.',
 };
 
+const DAMAGE_NOTES = {
+  on: 'Crashes damage your car, cut its power and show on the body. Repair in the pit lane.',
+  off: 'No crash damage and no body damage. Cars still bump each other.',
+};
+
 let quality = 'high';
 let environment = 'sunny';
 let scenery = 'normal';
 let aiEnabled = true;
 let difficulty = 'normal';
+let collisionDamage = true;
 try {
   quality = localStorage.getItem('apex-quality') || 'high';
   environment = localStorage.getItem('apex-environment') || 'sunny';
   scenery = localStorage.getItem('apex-scenery') || 'normal';
   aiEnabled = localStorage.getItem('apex-ai') !== 'off';
   difficulty = localStorage.getItem('apex-difficulty') || 'normal';
+  collisionDamage = localStorage.getItem('apex-collision-damage') !== 'off';
 } catch { /* noop */ }
 if (!DIFFICULTY[difficulty]) difficulty = 'normal';
 if (!QUALITY_NOTES[quality]) quality = 'high';
@@ -298,6 +311,30 @@ function applyScenery(name) {
   });
   sceneryHint.textContent = SCENERY_NOTES[scenery];
   audio.setAmbience({ scenery, environment });
+}
+
+function applyCollisionDamage(on) {
+  collisionDamage = !!on;
+  try { localStorage.setItem('apex-collision-damage', collisionDamage ? 'on' : 'off'); } catch { /* noop */ }
+  damageSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', (b.dataset.damage === 'on') === collisionDamage);
+  });
+  damageHint.textContent = DAMAGE_NOTES[collisionDamage ? 'on' : 'off'];
+  if (race.phys) {
+    race.phys.setDamageEnabled(collisionDamage);
+    if (!collisionDamage) race.phys.damage = 0;
+  }
+  if (race.rivals) {
+    race.rivals.damageEnabled = collisionDamage;
+    if (!collisionDamage) {
+      for (const r of race.rivals.rivals) {
+        r.damage = 0;
+        r.car.setDamage(0);
+      }
+    }
+  }
+  if (race.car) race.car.setDamage(collisionDamage && race.phys ? race.phys.damage : 0);
+  if (!collisionDamage) for (const rc of remoteCars.values()) rc.car.setDamage(0);
 }
 
 function applyEnvironment(name) {
@@ -1356,6 +1393,9 @@ function setupWorld() {
   car.setNight(night);
 
   const phys = new CarPhysics(track, bodySpec(carConfig.body));
+  phys.setDamageEnabled(collisionDamage);
+  car.setDamage(0);
+  pitStatusEl.hidden = true;
   // co-op parties use a small grid so drivers never start on top of each other
   const partyInfo = party.getPartyInfo();
   if (partyInfo) {
@@ -1369,6 +1409,7 @@ function setupWorld() {
   // rivals get a random mix of garage bodies
   const rivalCar = (hex) => createCar(hex, { body: CAR_BODIES[Math.floor(Math.random() * CAR_BODIES.length)].id });
   const rivals = new RivalField(track, rivalCar, paint, aiEnabled ? 4 : 0, difficulty);
+  rivals.damageEnabled = collisionDamage;
   stage.scene.add(rivals.group);
   rivals.rivals.forEach((r) => r.car.setNight(night));
 
@@ -1702,6 +1743,7 @@ function startRace(fromParty = false) {
       boosts: boostsU.slice(),
       env: environment,
       scenery,
+      collisionDamage,
     });
   }
 }
@@ -1716,6 +1758,8 @@ function startRaceAudio() {
 function restartRace() {
   if (!race.track) return;
   race.phys.reset();
+  race.car.setDamage(0);
+  pitStatusEl.hidden = true;
   race.car.group.position.copy(race.phys.pos);
   race.distance = 0;
   race.progress = 0;
@@ -1897,6 +1941,9 @@ envSeg.querySelectorAll('button').forEach((btn) => {
 });
 scenerySeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applyScenery(btn.dataset.scenery));
+});
+damageSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyCollisionDamage(btn.dataset.damage === 'on'));
 });
 soundSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applySound(btn.dataset.sound === 'on'));
@@ -2152,6 +2199,7 @@ function currentLayout() {
     hills: hills.map((h) => ({ u: h.u, h: h.h })),
     boosts: boostsU.slice(),
     scenery,
+    collisionDamage,
   };
 }
 
@@ -2185,6 +2233,7 @@ function loadLayoutToBoard(layout) {
   hills = (layout.hills || []).map((h) => ({ u: h.u, h: h.h }));
   boostsU = (layout.boosts || []).slice();
   applyScenery(layout.scenery || 'normal');
+  if (typeof layout.collisionDamage === 'boolean') applyCollisionDamage(layout.collisionDamage);
   setTool('draw');
   updateToolbar();
 }
@@ -2247,6 +2296,7 @@ function handlePartyState(state) {
       car,
       paint: state.paint || '#e9e6df',
       x: state.x, y: state.y, z: state.z,
+      target: null, contact: 0, ox: 0, oz: 0,
     };
     remoteCars.set(state.id, rc);
   }
@@ -2256,22 +2306,107 @@ function handlePartyState(state) {
     speed: state.speed || 0,
     steer: state.steer || 0,
     brake: !!state.brake,
+    damage: clamp(Number(state.damage) || 0, 0, 1),
     q,
   };
 }
 
 function updateRemoteCars(dt) {
+  const decay = Math.exp(-6 * dt);
   for (const rc of remoteCars.values()) {
+    if (rc.contact > 0) rc.contact = Math.max(0, rc.contact - dt);
+    rc.ox = (rc.ox || 0) * decay;
+    rc.oz = (rc.oz || 0) * decay;
     const t = rc.target;
     if (!t) continue;
     const k = 1 - Math.exp(-14 * dt);
     const p = rc.car.group.position;
-    p.x += (t.x - p.x) * k;
+    p.x += (t.x + (rc.ox || 0) - p.x) * k;
     p.y += (t.y - p.y) * k;
-    p.z += (t.z - p.z) * k;
+    p.z += (t.z + (rc.oz || 0) - p.z) * k;
     rc.car.group.quaternion.slerp(t.q, 1 - Math.exp(-12 * dt));
     rc.car.update(dt, t.speed, t.steer);
     rc.car.setBrake(t.brake);
+    rc.car.setDamage(collisionDamage ? t.damage : 0);
+  }
+}
+
+const rcFwd = new THREE.Vector3();
+
+/* Player against online cars: push the cars apart, slow both and add crash damage. */
+function resolveRemoteContacts(phys, dt) {
+  const fwdX = Math.sin(phys.yaw);
+  const fwdZ = Math.cos(phys.yaw);
+  let touched = false;
+
+  for (const rc of remoteCars.values()) {
+    const t = rc.target;
+    if (!t) continue;
+    const p = rc.car.group.position;
+    if (Math.abs(phys.pos.y - p.y) > 1.3) continue;
+    rcFwd.set(0, 0, 1).applyQuaternion(rc.car.group.quaternion);
+    const fl = Math.hypot(rcFwd.x, rcFwd.z) || 1;
+    const rtx = rcFwd.x / fl;
+    const rtz = rcFwd.z / fl;
+    let hit = false;
+    for (const aOff of CAR_CIRCLES) {
+      const ax = phys.pos.x + fwdX * aOff;
+      const az = phys.pos.z + fwdZ * aOff;
+      for (const bOff of CAR_CIRCLES) {
+        const bx = p.x + rtx * bOff;
+        const bz = p.z + rtz * bOff;
+        const dx = ax - bx;
+        const dz = az - bz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= CAR_GAP * CAR_GAP || d2 < 1e-6) continue;
+        const d = Math.sqrt(d2);
+        const nx = dx / d;
+        const nz = dz / d;
+        const pen = CAR_GAP - d;
+        phys.pos.x += nx * pen * 0.55;
+        phys.pos.z += nz * pen * 0.55;
+        rc.ox = (rc.ox || 0) - nx * pen * 0.45;
+        rc.oz = (rc.oz || 0) - nz * pen * 0.45;
+        if ((rc.contact || 0) <= 0) {
+          const closing = Math.max(0, -(phys.vel.x * nx + phys.vel.z * nz));
+          phys.vel.x *= 0.72;
+          phys.vel.z *= 0.72;
+          phys.vel.x += nx * (4.2 + closing * 0.12);
+          phys.vel.z += nz * (4.2 + closing * 0.12);
+          phys.collide = Math.max(phys.collide, Math.min(0.45, 0.2 + closing * 0.015));
+          phys.events.hit = Math.max(phys.events.hit, 8 + closing * 0.5);
+          phys.addDamage(clamp(0.06 + closing * 0.007, 0.06, 0.24));
+          // the other driver also takes the hit on their own screen; slow their car here too
+          t.speed *= 0.72;
+          rc.contact = 0.4;
+        }
+        hit = true;
+        break;
+      }
+      if (hit) break;
+    }
+    if (hit) touched = true;
+  }
+
+  if (touched) {
+    let info = race.track.nearest(phys.pos, phys.hint);
+    const reach = phys.bodyReach(info);
+    let wallLat = race.track.limit - reach;
+    const pit = race.track.pitInfoAt(info.s);
+    if (Math.sign(info.lateral) === race.track.pitSide && pit.active) {
+      wallLat = Math.max(wallLat, pit.outer - reach);
+    }
+    if (Math.abs(info.lateral) > wallLat) {
+      const side = Math.sign(info.lateral);
+      phys.pos.x = info.x + info.rx * wallLat * side;
+      phys.pos.z = info.z + info.rz * wallLat * side;
+      info = race.track.nearest(phys.pos, phys.hint);
+    }
+    if (!phys.air) phys.pos.y = info.y + race.track.rampAt(info.s, info.lateral).h;
+    phys.info = info;
+    phys.hint = info.index;
+    phys.offTrack = Math.abs(info.lateral) > race.track.halfWidth + 1.1
+      && !race.track.inPit(info.s, info.lateral);
   }
 }
 
@@ -2284,6 +2419,7 @@ function handlePartyStart(payload) {
   homeMenuEl.hidden = false;
   if (payload.env) applyEnvironment(payload.env);
   if (payload.scenery) applyScenery(payload.scenery);
+  if (typeof payload.collisionDamage === 'boolean') applyCollisionDamage(payload.collisionDamage);
   worldPts = payload.pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
   const frac = (u) => Number.isFinite(u) && u >= 0 && u < 1;
   jumpsU = Array.isArray(payload.jumps) ? payload.jumps.filter(frac).slice(0, MAX_JUMPS) : [];
@@ -2452,6 +2588,7 @@ function updateHud() {
   drawMinimap();
 
   offTrackEl.classList.toggle('show', phys.offTrack && race.mode === 'race');
+  damagePctEl.textContent = `${Math.round((collisionDamage ? phys.damage : 0) * 100)}%`;
 
   if (race.rivals) {
     posEl.textContent = race.rivals.rivals.length
@@ -2465,6 +2602,26 @@ function updateHud() {
 /* ── Race sound ──────────────────────────────────────────── */
 
 const rivalSound = [];
+
+function updatePitHud() {
+  const phys = race.phys;
+  if (!phys || race.mode !== 'race' || !phys.inPit) {
+    pitStatusEl.hidden = true;
+    pitStatusEl.classList.remove('repairing');
+    return;
+  }
+  pitStatusEl.hidden = false;
+  if (phys.repairing) {
+    pitStatusEl.textContent = `PIT STOP — REPAIRING ${Math.round(phys.damage * 100)}%`;
+    pitStatusEl.classList.add('repairing');
+  } else if (phys.pitBox) {
+    pitStatusEl.textContent = 'PIT BOX — STOP TO REPAIR';
+    pitStatusEl.classList.remove('repairing');
+  } else {
+    pitStatusEl.textContent = 'PIT LANE — SPEED LIMIT';
+    pitStatusEl.classList.remove('repairing');
+  }
+}
 
 function updateRaceAudio(input) {
   const phys = race.phys;
@@ -2611,9 +2768,13 @@ function update(dt) {
         brake: input.brake === 1 || input.handbrake,
         quat: [q.x, q.y, q.z, q.w],
         body: carConfig.body,
+        damage: race.phys.damage,
       });
     }
     updateRemoteCars(dt);
+    if (race.mode === 'race') resolveRemoteContacts(race.phys, dt);
+    if (race.car) race.car.setDamage(collisionDamage ? race.phys.damage : 0);
+    updatePitHud();
 
     updateCamera(dt);
     updateHud();
@@ -2652,6 +2813,7 @@ applyAI(aiEnabled);
 applyDifficulty(difficulty);
 applyEnvironment(environment);
 applyScenery(scenery);
+applyCollisionDamage(collisionDamage);
 applySound(soundOn, volume);
 syncBoardPaint();
 party.restoreSession();

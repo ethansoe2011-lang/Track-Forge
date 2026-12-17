@@ -35,6 +35,7 @@ export class RivalField {
     this.rivals = [];
     this.group = new THREE.Group();
     this.group.name = 'rivals';
+    this.damageEnabled = true;
 
     const paints = RIVAL_PAINTS.filter((c) => c.toLowerCase() !== String(playerPaint).toLowerCase());
 
@@ -53,6 +54,7 @@ export class RivalField {
         lane: side * (1.0 + (i % 3) * 0.55),
         latVel: 0,                    // sideways slide from bumps
         contact: 0,                   // bump cooldown
+        damage: 0,                    // 0..1 crash damage
         phase: i * 1.7,
         baseTop: 0.76 + (i % 4) * 0.035,  // fraction of AI_TOP_SPEED on Normal
         baseGrip: 18 + (i % 3) * 2,       // cornering limit in m/s^2 on Normal, below the player's 29
@@ -88,6 +90,8 @@ export class RivalField {
       r.lat = r.gridLat;
       r.latVel = 0;
       r.contact = 0;
+      r.damage = 0;
+      r.car.setDamage(0);
       r.steer = 0;
       r.hy = 0;
       r.vy = 0;
@@ -122,7 +126,8 @@ export class RivalField {
 
   /* Highest speed the rival can hold now and still make the corners ahead. */
   targetSpeed(r, s) {
-    const top = AI_TOP_SPEED * r.top;
+    const top = AI_TOP_SPEED * r.top * (1 - 0.25 * r.damage);
+    const grip = r.grip * (1 - 0.25 * r.damage);
     let target = top;
     for (const d of [0, 12, 26, 44, 66]) {
       const a = this.frameAt(s + d);
@@ -130,7 +135,7 @@ export class RivalField {
       const dot = clamp(a.tx * b.tx + a.ty * b.ty + a.tz * b.tz, -1, 1);
       const bend = Math.acos(dot);
       const radius = 10 / Math.max(bend, 1e-3);
-      const corner = Math.sqrt(r.grip * radius);
+      const corner = Math.sqrt(grip * radius);
       const allowed = Math.sqrt(corner * corner + 2 * AI_BRAKE * d);
       if (allowed < target) target = allowed;
     }
@@ -217,6 +222,7 @@ export class RivalField {
 
       r.car.update(dt, r.speed, r.steer);
       r.car.setBrake(target < r.speed - 1.5);
+      r.car.setDamage(this.damageEnabled ? r.damage : 0);
     }
 
     if (dt > 0) this.resolveRivalContacts();
@@ -245,12 +251,16 @@ export class RivalField {
         if (a.contact <= 0 || b.contact <= 0) {
           const front = ds > 0 ? a : b;
           const rear = ds > 0 ? b : a;
-          front.speed *= 0.94;
-          rear.speed *= 0.88;
-          a.latVel += dir * push * 2.5;
-          b.latVel -= dir * push * 2.5;
-          a.contact = 0.4;
-          b.contact = 0.4;
+          front.speed *= 0.86;
+          rear.speed *= 0.76;
+          a.latVel += dir * push * 4.2;
+          b.latVel -= dir * push * 4.2;
+          a.contact = 0.45;
+          b.contact = 0.45;
+          if (this.damageEnabled) {
+            a.damage = Math.min(1, a.damage + 0.04);
+            b.damage = Math.min(1, b.damage + 0.04);
+          }
         }
       }
     }
@@ -296,15 +306,20 @@ export class RivalField {
           r.car.group.position.z = r.pz;
 
           if (r.contact <= 0) {
-            // first frame of the bump: both lose a little speed and slide sideways
-            const slow = 0.86;
+            // first frame of the bump: both lose a lot of speed, slide sideways and take damage
+            const closing = Math.max(0, -(phys.vel.x * nx + phys.vel.z * nz));
+            const slow = 0.72;
             phys.vel.x *= slow;
             phys.vel.z *= slow;
             r.speed *= slow;
-            phys.vel.x += nx * 3.4;
-            phys.vel.z += nz * 3.4;
-            r.latVel += -(nx * r.rx + nz * r.rz) * 3.0;
-            r.contact = 0.35;
+            phys.vel.x += nx * (4.2 + closing * 0.12);
+            phys.vel.z += nz * (4.2 + closing * 0.12);
+            r.latVel += -(nx * r.rx + nz * r.rz) * 4.4;
+            r.contact = 0.4;
+            phys.collide = Math.max(phys.collide, Math.min(0.42, 0.18 + closing * 0.015));
+            phys.events.hit = Math.max(phys.events.hit, 6 + closing * 0.5);
+            phys.addDamage(clamp(0.05 + closing * 0.007, 0.05, 0.22));
+            if (this.damageEnabled) r.damage = Math.min(1, r.damage + 0.07);
           }
           hit = true;
           break;
@@ -326,7 +341,7 @@ export class RivalField {
       if (!phys.air) phys.pos.y = info.y + track.rampAt(info.s, info.lateral).h;
       phys.info = info;
       phys.hint = info.index;
-      phys.offTrack = Math.abs(info.lateral) > track.halfWidth + 1.1;
+      phys.offTrack = Math.abs(info.lateral) > track.halfWidth + 1.1 && !track.inPit(info.s, info.lateral);
     }
   }
 
