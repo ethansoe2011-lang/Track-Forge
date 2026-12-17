@@ -21,9 +21,8 @@ function buildIceServers() {
   if (TURN_USERNAME && TURN_PASSWORD) {
     servers.push({
       urls: [
-        'turn:relay1.expressturn.com:3478?transport=udp',
-        'turn:relay1.expressturn.com:3478?transport=tcp',
-        'turns:relay1.expressturn.com:443?transport=tcp',
+        'turn:free.expressturn.com:3478?transport=udp',
+        'turn:free.expressturn.com:3478?transport=tcp',
       ],
       username: TURN_USERNAME,
       credential: TURN_PASSWORD,
