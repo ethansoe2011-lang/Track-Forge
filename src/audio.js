@@ -1,0 +1,1150 @@
+// Procedural sound engine: every sound is synthesised live with Web Audio
+// (oscillators, looped noise buffers, filters, a wave shaper and a generated
+// reverb impulse). No audio files. The AudioContext is created lazily on the
+// first unlock() so this module imports cleanly anywhere (SSR, Node, tests).
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[(Math.random() * arr.length) | 0];
+
+// note frequencies used by chimes and the fanfare
+const N = {
+  C4: 261.63, E4: 329.63, G4: 392.0, B4: 493.88,
+  C5: 523.25, D5: 587.33, E5: 659.25, G5: 783.99, A5: 880.0, B5: 987.77,
+  C6: 1046.5, D6: 1174.66, E6: 1318.51, G6: 1567.98, A6: 1760.0, B6: 1975.53,
+  C7: 2093.0,
+};
+
+// mix levels (linear gain)
+const LEVEL = {
+  master: 0.8,
+  ui: 0.35,
+  music: 0.5,     // countdown, chimes, fanfare
+  sfx: 0.75,      // impacts, landings, boost pads
+  engine: 0.55,
+  tyres: 0.4,
+  road: 0.16,
+  wind: 0.2,
+  ambience: 0.9,
+  rival: 0.16,    // per voice, at point-blank range
+  reverb: 0.28,
+};
+
+const SCENERIES = ['normal', 'daytona', 'mountain'];
+const ENVIRONMENTS = ['sunny', 'cloudy', 'rainy', 'snowy', 'sunset', 'evening'];
+
+/* ── Smoothed parameter helper ──────────────────────────── */
+
+// setTargetAtTime every frame is cheap, but skip calls that wouldn't change
+// anything audible so the automation timeline stays short.
+const lastTarget = new WeakMap();
+function glide(param, v, t, tc = 0.05) {
+  const prev = lastTarget.get(param);
+  if (prev !== undefined && Math.abs(prev - v) <= Math.max(1e-4, Math.abs(v) * 0.002)) return;
+  lastTarget.set(param, v);
+  param.setTargetAtTime(v, t, tc);
+}
+
+function makeDriveCurve(k = 3, n = 1024) {
+  const curve = new Float32Array(n);
+  const norm = Math.tanh(k);
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * 2 - 1;
+    curve[i] = Math.tanh(k * x) / norm;
+  }
+  return curve;
+}
+
+export class GameAudio {
+  constructor() {
+    this.ctx = null;
+    this.enabled = true;
+    this.volume = LEVEL.master;
+    this.paused = false;
+    this.lookBack = false;
+    this.scenery = 'normal';
+    this.environment = 'sunny';
+    this.crowdProximity = 0;
+
+    this.race = null;       // continuous car layers while racing
+    this.amb = null;        // ambience group while racing
+    this._raceWanted = false;
+    this._hiddenSuspend = false;
+    this._visHooked = false;
+
+    // per-frame car state
+    this._lastT = 0;
+    this._prevThrottle = 0;
+    this._blip = 0;
+    this._cutUntil = 0;
+    this._overrun = 0;
+    this._lastRpm = 0.15;
+    this._lastImpact = -1;
+    this._lastImpactStrength = 0;
+    this._lastLand = -1;
+    this._lastUi = -1;
+  }
+
+  /* ── Context lifecycle ─────────────────────────────────── */
+
+  unlock() {
+    if (!this.ctx) {
+      const AC = typeof globalThis !== 'undefined'
+        ? (globalThis.AudioContext || globalThis.webkitAudioContext)
+        : null;
+      if (!AC) return;
+      try {
+        this.ctx = new AC({ latencyHint: 'interactive' });
+      } catch (e) {
+        try { this.ctx = new AC(); } catch (e2) { this.ctx = null; return; }
+      }
+      this._buildGraph();
+      this._hookVisibility();
+      if (this._raceWanted) this._buildRace();
+    }
+    if (this.enabled && !this._isHidden() && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+      const p = this.ctx.resume && this.ctx.resume();
+      if (p && p.catch) p.catch(() => {});
+    }
+    if (!this.enabled) this._suspendSoon();
+  }
+
+  setEnabled(on) {
+    this.enabled = !!on;
+    if (!this.ctx) return;
+    this._applyMaster();
+    if (this.enabled) {
+      if (!this._isHidden() && this.ctx.state === 'suspended') {
+        const p = this.ctx.resume();
+        if (p && p.catch) p.catch(() => {});
+      }
+    } else {
+      this._suspendSoon();
+    }
+  }
+
+  setVolume(v) {
+    this.volume = clamp(num(v, LEVEL.master), 0, 1);
+    if (this.ctx) this._applyMaster();
+  }
+
+  _applyMaster() {
+    const t = this.ctx.currentTime;
+    const target = this.enabled ? this.volume * this.volume : 0; // perceptual curve
+    this.master.gain.cancelScheduledValues(t);
+    this.master.gain.setTargetAtTime(target, t, 0.04);
+  }
+
+  _suspendSoon() {
+    // let the fade finish, then stop burning CPU while muted
+    const ctx = this.ctx;
+    setTimeout(() => {
+      if (ctx && !this.enabled && ctx.state === 'running' && ctx.suspend) {
+        const p = ctx.suspend();
+        if (p && p.catch) p.catch(() => {});
+      }
+    }, 150);
+  }
+
+  _isHidden() {
+    return typeof document !== 'undefined' && !!document.hidden;
+  }
+
+  _hookVisibility() {
+    if (this._visHooked || typeof document === 'undefined' || !document.addEventListener) return;
+    this._visHooked = true;
+    document.addEventListener('visibilitychange', () => {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      if (document.hidden) {
+        if (ctx.state === 'running') {
+          this._hiddenSuspend = true;
+          const p = ctx.suspend();
+          if (p && p.catch) p.catch(() => {});
+        }
+      } else if (this._hiddenSuspend) {
+        this._hiddenSuspend = false;
+        if (this.enabled && ctx.state === 'suspended') {
+          const p = ctx.resume();
+          if (p && p.catch) p.catch(() => {});
+        }
+      }
+    });
+  }
+
+  _ready() {
+    return !!this.ctx && this.enabled && this.ctx.state !== 'closed';
+  }
+
+  /* ── Master graph ──────────────────────────────────────── */
+
+  _buildGraph() {
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    this.comp = ctx.createDynamicsCompressor();
+    this.comp.threshold.setValueAtTime(-14, t);
+    this.comp.knee.setValueAtTime(10, t);
+    this.comp.ratio.setValueAtTime(4, t);
+    this.comp.attack.setValueAtTime(0.004, t);
+    this.comp.release.setValueAtTime(0.22, t);
+    this.comp.connect(ctx.destination);
+
+    this.master = ctx.createGain();
+    this.master.gain.setValueAtTime(0, t);
+    this.master.connect(this.comp);
+    this._applyMaster();
+
+    // reverb: generated stereo impulse, shared by everything via sends
+    this.verbIn = ctx.createGain();
+    this.verbOut = ctx.createGain();
+    this.verbOut.gain.setValueAtTime(LEVEL.reverb, t);
+    try {
+      this.verb = ctx.createConvolver();
+      this.verb.buffer = this._makeImpulse(2.2, 3);
+      this.verbIn.connect(this.verb);
+      this.verb.connect(this.verbOut);
+    } catch (e) {
+      this.verb = null; // no reverb, sends go nowhere
+    }
+    this.verbOut.connect(this.master);
+
+    // UI and music are never ducked by the pause menu
+    this.uiBus = ctx.createGain();
+    this.uiBus.gain.setValueAtTime(LEVEL.ui, t);
+    this.uiBus.connect(this.master);
+
+    this.musicBus = ctx.createGain();
+    this.musicBus.gain.setValueAtTime(LEVEL.music, t);
+    this.musicBus.connect(this.master);
+    this.musicVerb = ctx.createGain();
+    this.musicVerb.gain.setValueAtTime(LEVEL.music, t);
+    this.musicVerb.connect(this.verbIn);
+
+    // race bus: everything in-world, ducked while paused, filtered on look-back
+    this.lookFilter = ctx.createBiquadFilter();
+    this.lookFilter.type = 'lowpass';
+    this.lookFilter.Q.setValueAtTime(0.5, t);
+    this.lookFilter.frequency.setValueAtTime(this.lookBack ? 4500 : 20000, t);
+    this.lookFilter.connect(this.master);
+
+    this.raceBus = ctx.createGain();
+    this.raceBus.gain.setValueAtTime(this.paused ? 0 : 1, t);
+    this.raceBus.connect(this.lookFilter);
+    this.raceVerb = ctx.createGain();
+    this.raceVerb.gain.setValueAtTime(this.paused ? 0 : 1, t);
+    this.raceVerb.connect(this.verbIn);
+
+    this.sfxBus = ctx.createGain();
+    this.sfxBus.gain.setValueAtTime(LEVEL.sfx, t);
+    this.sfxBus.connect(this.raceBus);
+
+    // shared noise buffers (looped with random offsets so repeats don't line up)
+    const sr = ctx.sampleRate || 44100;
+    const len = Math.floor(sr * 3);
+    this.noise = { white: ctx.createBuffer(1, len, sr), pink: ctx.createBuffer(1, len, sr), brown: ctx.createBuffer(1, len, sr) };
+    const w = this.noise.white.getChannelData(0);
+    const p = this.noise.pink.getChannelData(0);
+    const b = this.noise.brown.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, br = 0;
+    for (let i = 0; i < len; i++) {
+      const x = Math.random() * 2 - 1;
+      w[i] = x;
+      // Paul Kellet pink filter
+      b0 = 0.99886 * b0 + x * 0.0555179;
+      b1 = 0.99332 * b1 + x * 0.0750759;
+      b2 = 0.969 * b2 + x * 0.153852;
+      b3 = 0.8665 * b3 + x * 0.3104856;
+      b4 = 0.55 * b4 + x * 0.5329522;
+      b5 = -0.7616 * b5 - x * 0.016898;
+      p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + x * 0.5362) * 0.11;
+      b6 = x * 0.115926;
+      br = (br + 0.02 * x) / 1.02;
+      b[i] = br * 3.5;
+    }
+    // smooth the loop seam of the brown noise (it drifts)
+    const fade = Math.floor(sr * 0.05);
+    for (let i = 0; i < fade; i++) {
+      const k = i / fade;
+      b[i] *= k;
+      b[len - 1 - i] *= k;
+    }
+
+    this.driveCurve = makeDriveCurve(2.6);
+  }
+
+  _makeImpulse(seconds, decay) {
+    const ctx = this.ctx;
+    const sr = ctx.sampleRate || 44100;
+    const len = Math.floor(sr * seconds);
+    const buf = ctx.createBuffer(2, len, sr);
+    for (let c = 0; c < 2; c++) {
+      const d = buf.getChannelData(c);
+      for (let i = 0; i < len; i++) {
+        const k = i / len;
+        // early-ish onset, exponential-ish tail, darker towards the end
+        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - k, decay) * (i < sr * 0.008 ? i / (sr * 0.008) : 1);
+      }
+    }
+    return buf;
+  }
+
+  /* ── Node helpers ──────────────────────────────────────── */
+
+  _gain(v, dest) {
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(v, this.ctx.currentTime);
+    if (dest) g.connect(dest);
+    return g;
+  }
+
+  _filter(type, f, q = 0.707, dest) {
+    const n = this.ctx.createBiquadFilter();
+    const t = this.ctx.currentTime;
+    n.type = type;
+    n.frequency.setValueAtTime(f, t);
+    n.Q.setValueAtTime(q, t);
+    if (dest) n.connect(dest);
+    return n;
+  }
+
+  _osc(type, f, dest) {
+    const o = this.ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f, this.ctx.currentTime);
+    if (dest) o.connect(dest);
+    return o;
+  }
+
+  _noiseSrc(kind = 'white', dest) {
+    const s = this.ctx.createBufferSource();
+    s.buffer = this.noise[kind];
+    s.loop = true;
+    if (dest) s.connect(dest);
+    return s;
+  }
+
+  _panner(pan, dest) {
+    if (!this.ctx.createStereoPanner) return null;
+    const p = this.ctx.createStereoPanner();
+    p.pan.setValueAtTime(clamp(pan, -1, 1), this.ctx.currentTime);
+    if (dest) p.connect(dest);
+    return p;
+  }
+
+  // a group of continuous nodes with one output gain, torn down together
+  _group(dest, verbDest, verbAmt = 0) {
+    const out = this._gain(0, dest);
+    const g = { out, srcs: [], nodes: [out], verb: null };
+    if (verbDest && verbAmt > 0) {
+      g.verb = this._gain(verbAmt, verbDest);
+      out.connect(g.verb);
+      g.nodes.push(g.verb);
+    }
+    return g;
+  }
+
+  _keep(g, ...nodes) {
+    for (const n of nodes) if (n) g.nodes.push(n);
+    return nodes[0];
+  }
+
+  _startSrc(g, src, offsetRandom = false) {
+    g.srcs.push(src);
+    g.nodes.push(src);
+    const t = this.ctx.currentTime;
+    if (offsetRandom && src.buffer) src.start(t, Math.random() * (src.buffer.duration || 1));
+    else src.start(t);
+    return src;
+  }
+
+  // LFO: osc -> depth gain -> param (param's own value acts as the centre)
+  _lfo(g, f, depth, param, type = 'sine') {
+    const o = this._osc(type, f);
+    const d = this._gain(depth);
+    o.connect(d);
+    d.connect(param);
+    this._keep(g, d);
+    this._startSrc(g, o);
+    return { osc: o, depth: d };
+  }
+
+  _killGroup(g, fade = 0.35) {
+    if (!g) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    g.out.gain.cancelScheduledValues(t);
+    g.out.gain.setTargetAtTime(0, t, fade / 4);
+    const stopAt = t + fade + 0.05;
+    for (const s of g.srcs) {
+      try { s.stop(stopAt); } catch (e) { /* already stopped */ }
+    }
+    setTimeout(() => {
+      for (const n of g.nodes) {
+        try { n.disconnect(); } catch (e) { /* ignore */ }
+      }
+      g.nodes.length = 0;
+      g.srcs.length = 0;
+    }, (fade + 0.25) * 1000);
+  }
+
+  _env(param, t, attack, peak, dur) {
+    param.setValueAtTime(0.0001, t);
+    param.linearRampToValueAtTime(peak, t + attack);
+    param.exponentialRampToValueAtTime(0.0001, t + Math.max(dur, attack + 0.005));
+  }
+
+  // one-shot tone: { t, type, f, f1, glide, dur, attack, gain, dest, pan, send, detune }
+  _tone(o) {
+    const ctx = this.ctx;
+    const t = o.t !== undefined ? o.t : ctx.currentTime;
+    const dur = o.dur || 0.2;
+    const osc = ctx.createOscillator();
+    osc.type = o.type || 'sine';
+    osc.frequency.setValueAtTime(o.f, t);
+    if (o.f1) osc.frequency.exponentialRampToValueAtTime(o.f1, t + (o.glide || dur));
+    if (o.detune) osc.detune.setValueAtTime(o.detune, t);
+    const g = ctx.createGain();
+    this._env(g.gain, t, o.attack || 0.004, o.gain || 0.2, dur);
+    osc.connect(g);
+    const nodes = [osc, g];
+    let out = g;
+    if (o.pan) {
+      const p = this._panner(o.pan);
+      if (p) { g.connect(p); out = p; nodes.push(p); }
+    }
+    out.connect(o.dest || this.sfxBus);
+    if (o.send && o.sendDest) {
+      const s = this._gain(o.send, o.sendDest);
+      out.connect(s);
+      nodes.push(s);
+    }
+    osc.onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (e) { /* ignore */ } } };
+    osc.start(t);
+    osc.stop(t + dur + 0.03);
+  }
+
+  // one-shot filtered noise: { t, kind, filter, f, f1, glide, q, dur, attack, gain, dest, pan, send, sendDest }
+  _noise(o) {
+    const ctx = this.ctx;
+    const t = o.t !== undefined ? o.t : ctx.currentTime;
+    const dur = o.dur || 0.2;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise[o.kind || 'white'];
+    const f = ctx.createBiquadFilter();
+    f.type = o.filter || 'bandpass';
+    f.frequency.setValueAtTime(o.f || 1000, t);
+    if (o.f1) f.frequency.exponentialRampToValueAtTime(o.f1, t + (o.glide || dur));
+    f.Q.setValueAtTime(o.q || 0.8, t);
+    const g = ctx.createGain();
+    this._env(g.gain, t, o.attack || 0.003, o.gain || 0.2, dur);
+    src.connect(f);
+    f.connect(g);
+    const nodes = [src, f, g];
+    let out = g;
+    if (o.pan) {
+      const p = this._panner(o.pan);
+      if (p) { g.connect(p); out = p; nodes.push(p); }
+    }
+    out.connect(o.dest || this.sfxBus);
+    if (o.send && o.sendDest) {
+      const s = this._gain(o.send, o.sendDest);
+      out.connect(s);
+      nodes.push(s);
+    }
+    src.onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (e) { /* ignore */ } } };
+    src.start(t, Math.random() * 2);
+    src.stop(t + dur + 0.03);
+  }
+
+  // soft bell: a few inharmonic sine partials with faster-decaying highs
+  _bell(f, t, gain = 0.2, dur = 0.9, dest = this.musicBus) {
+    const parts = [[1, 1, 1], [2.0, 0.35, 0.55], [3.01, 0.14, 0.35], [4.2, 0.06, 0.25]];
+    for (const [mul, amp, len] of parts) {
+      this._tone({ t, f: f * mul, dur: dur * len, attack: 0.003, gain: gain * amp, dest, send: 0.6, sendDest: this.musicVerb });
+    }
+  }
+
+  /* ── UI sounds ─────────────────────────────────────────── */
+
+  ui(kind) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    // hover spam guard
+    if (kind === 'hover' && t - this._lastUi < 0.04) return;
+    this._lastUi = t;
+    const d = this.uiBus;
+    switch (kind) {
+      case 'hover':
+        this._tone({ t, f: 2300, dur: 0.03, attack: 0.002, gain: 0.05, dest: d });
+        break;
+      case 'click':
+        this._tone({ t, type: 'triangle', f: 1500, f1: 900, dur: 0.05, attack: 0.002, gain: 0.25, dest: d });
+        this._noise({ t, filter: 'highpass', f: 4000, dur: 0.018, attack: 0.001, gain: 0.06, dest: d });
+        break;
+      case 'back':
+        this._tone({ t, type: 'triangle', f: 950, f1: 520, dur: 0.09, gain: 0.2, dest: d });
+        break;
+      case 'toggle':
+        this._tone({ t, type: 'triangle', f: 1300, dur: 0.035, attack: 0.002, gain: 0.18, dest: d });
+        this._tone({ t: t + 0.05, type: 'triangle', f: 1750, dur: 0.04, attack: 0.002, gain: 0.18, dest: d });
+        break;
+      case 'post':
+        this._tone({ t, f: 700, f1: 1400, dur: 0.12, attack: 0.01, gain: 0.16, dest: d });
+        this._bell(N.A6, t + 0.07, 0.1, 0.5, d);
+        break;
+      case 'error':
+        this._tone({ t, type: 'square', f: 165, dur: 0.09, attack: 0.004, gain: 0.07, dest: d });
+        this._tone({ t: t + 0.12, type: 'square', f: 150, dur: 0.12, attack: 0.004, gain: 0.07, dest: d });
+        break;
+      case 'success':
+        this._bell(N.C6, t, 0.14, 0.6, d);
+        this._bell(N.G6, t + 0.09, 0.14, 0.8, d);
+        break;
+      case 'place':
+        this._tone({ t, f: 520, f1: 250, dur: 0.08, attack: 0.002, gain: 0.3, dest: d });
+        this._noise({ t, filter: 'lowpass', f: 1400, dur: 0.035, attack: 0.001, gain: 0.08, dest: d });
+        break;
+      case 'remove':
+        this._tone({ t, f: 340, f1: 140, dur: 0.1, attack: 0.002, gain: 0.26, dest: d });
+        this._noise({ t, f: 800, q: 1.2, dur: 0.06, attack: 0.002, gain: 0.08, dest: d });
+        break;
+      default:
+        this._tone({ t, type: 'triangle', f: 1200, dur: 0.04, attack: 0.002, gain: 0.15, dest: d });
+    }
+  }
+
+  /* ── Countdown, chimes, fanfare ────────────────────────── */
+
+  countdown(step) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    const d = this.musicBus;
+    if (num(step) > 0) {
+      this._tone({ t, f: N.D5, dur: 0.24, attack: 0.004, gain: 0.32, dest: d, send: 0.25, sendDest: this.musicVerb });
+      this._tone({ t, type: 'triangle', f: N.D5 * 2, dur: 0.14, attack: 0.004, gain: 0.06, dest: d });
+    } else {
+      this._tone({ t, f: N.D6, dur: 0.7, attack: 0.004, gain: 0.34, dest: d, send: 0.35, sendDest: this.musicVerb });
+      this._tone({ t, type: 'triangle', f: N.D6 * 1.5, dur: 0.45, attack: 0.004, gain: 0.08, dest: d });
+      this._tone({ t, type: 'triangle', f: N.D5, dur: 0.5, attack: 0.004, gain: 0.1, dest: d });
+    }
+  }
+
+  lap(kind = 'lap') {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    if (kind === 'best') {
+      [N.C6, N.E6, N.G6, N.C7].forEach((f, i) => this._bell(f, t + i * 0.085, 0.16, i === 3 ? 1.4 : 0.7));
+    } else if (kind === 'final') {
+      // ding-dong twice: final lap
+      this._bell(N.A5, t, 0.2, 0.7);
+      this._bell(N.E6, t + 0.18, 0.18, 0.8);
+      this._bell(N.A5, t + 0.42, 0.2, 0.7);
+      this._bell(N.E6, t + 0.6, 0.18, 1.1);
+    } else {
+      this._bell(N.C6, t, 0.18, 0.7);
+      this._bell(N.G6, t + 0.12, 0.16, 1.0);
+    }
+  }
+
+  sector(color) {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    if (color === 'purple') {
+      this._bell(N.E6, t, 0.14, 0.5);
+      this._bell(N.B6, t + 0.07, 0.13, 0.8);
+      this._tone({ t: t + 0.07, f: N.E6 * 2, dur: 0.5, attack: 0.02, gain: 0.025, dest: this.musicBus, send: 1, sendDest: this.musicVerb });
+    } else if (color === 'yellow') {
+      this._bell(N.E5, t, 0.12, 0.45);
+      this._bell(N.B4, t + 0.1, 0.11, 0.6);
+    } else {
+      this._bell(N.A5, t, 0.12, 0.6);
+      this._bell(N.E6, t, 0.06, 0.5);
+    }
+  }
+
+  // brass voice: two detuned saws through a lowpass with a brassy filter swell
+  _brass(f, t, dur, gain) {
+    const ctx = this.ctx;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.setValueAtTime(1.2, t);
+    lp.frequency.setValueAtTime(300, t);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(6000, f * 6), t + 0.07);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(3500, f * 3), t + 0.3);
+    lp.frequency.setTargetAtTime(500, t + dur, 0.08);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gain, t + 0.035);
+    g.gain.setTargetAtTime(gain * 0.72, t + 0.05, 0.12);
+    g.gain.setTargetAtTime(0.0001, t + dur, 0.09);
+    lp.connect(g);
+    g.connect(this.musicBus);
+    const s = this._gain(0.5, this.musicVerb);
+    g.connect(s);
+    const nodes = [lp, g, s];
+    const end = t + dur + 0.6;
+    let alive = 2;
+    for (const det of [-7, 7]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f * 0.985, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 0.05); // lip scoop
+      o.detune.setValueAtTime(det, t);
+      o.connect(lp);
+      o.onended = () => {
+        try { o.disconnect(); } catch (e) { /* ignore */ }
+        if (--alive === 0) for (const n of nodes) { try { n.disconnect(); } catch (e) { /* ignore */ } }
+      };
+      o.start(t);
+      o.stop(end);
+    }
+  }
+
+  finish() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime + 0.02;
+    const v = 0.13;
+    // da-da-da daaa, da-DAAAA
+    this._brass(N.G4, t, 0.12, v);
+    this._brass(N.C5, t + 0.15, 0.12, v);
+    this._brass(N.E5, t + 0.3, 0.12, v);
+    this._brass(N.G5, t + 0.45, 0.32, v);
+    this._brass(N.E5, t + 0.8, 0.12, v);
+    const c = t + 0.98;
+    for (const f of [N.C4, N.G4, N.C5, N.E5, N.G5]) this._brass(f, c, 1.5, v * 0.75);
+    // timpani hit and a cymbal wash under the final chord
+    this._tone({ t: c, f: 98, f1: 62, glide: 0.4, dur: 1.0, attack: 0.004, gain: 0.35, dest: this.musicBus, send: 0.4, sendDest: this.musicVerb });
+    this._noise({ t: c, filter: 'highpass', f: 5500, q: 0.5, dur: 1.8, attack: 0.004, gain: 0.07, dest: this.musicBus, send: 0.6, sendDest: this.musicVerb });
+  }
+
+  /* ── Race layers ───────────────────────────────────────── */
+
+  startRace() {
+    this._raceWanted = true;
+    if (!this.ctx || this.race) return;
+    this._buildRace();
+  }
+
+  stopRace() {
+    this._raceWanted = false;
+    if (!this.ctx) return;
+    if (this.race) {
+      this._killGroup(this.race.g, 0.45);
+      this.race = null;
+    }
+    if (this.amb) {
+      this._killGroup(this.amb.g, 0.6);
+      this.amb = null;
+    }
+  }
+
+  setPaused(p) {
+    this.paused = !!p;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const v = this.paused ? 0 : 1;
+    for (const bus of [this.raceBus, this.raceVerb]) {
+      bus.gain.cancelScheduledValues(t);
+      bus.gain.setTargetAtTime(v, t, this.paused ? 0.05 : 0.15);
+    }
+  }
+
+  setLookBack(on) {
+    this.lookBack = !!on;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.lookFilter.frequency.cancelScheduledValues(t);
+    this.lookFilter.frequency.setTargetAtTime(this.lookBack ? 4500 : 20000, t, 0.08);
+  }
+
+  _buildRace() {
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const g = this._group(this.raceBus);
+    g.out.gain.setTargetAtTime(1, t, 0.15);
+    const r = { g };
+
+    // shared noise sources for this race (filters branch off them)
+    const white = this._noiseSrc('white');
+    const brown = this._noiseSrc('brown');
+
+    /* ── Engine ───── */
+    // engGain follows load/rpm every frame; engMix is the fixed mix level
+    const engMix = this._keep(g, this._gain(LEVEL.engine, g.out));
+    const engGain = this._keep(g, this._gain(0, engMix));
+    r.engGain = engGain;
+
+    const lp = this._keep(g, this._filter('lowpass', 800, 2.2, engGain));
+    const shaper = this._keep(g, ctx.createWaveShaper());
+    shaper.curve = this.driveCurve;
+    shaper.oversample = '2x';
+    shaper.connect(lp);
+    const drive = this._keep(g, this._gain(0.8, shaper));
+    // lumpy firing: amplitude modulated at half the fundamental
+    const am = this._keep(g, this._gain(0.72, drive));
+
+    const oscA = this._osc('sawtooth', 50);
+    const oscB = this._osc('square', 50);
+    const oscC = this._osc('sine', 25);
+    const oscD = this._osc('triangle', 100);
+    const gA = this._keep(g, this._gain(0.42, am));
+    const gB = this._keep(g, this._gain(0.16, am));
+    const gC = this._keep(g, this._gain(0.55, am));
+    const gD = this._keep(g, this._gain(0.12, am));
+    oscA.connect(gA); oscB.connect(gB); oscC.connect(gC); oscD.connect(gD);
+    [oscA, oscB, oscC, oscD].forEach((o) => this._startSrc(g, o));
+    const amLfo = this._lfo(g, 25, 0.28, am.gain);
+
+    // exhaust breath: bandpassed noise ahead of the lowpass
+    const exBp = this._keep(g, this._filter('bandpass', 300, 1.6));
+    const exG = this._keep(g, this._gain(0, lp));
+    white.connect(exBp);
+    exBp.connect(exG);
+
+    Object.assign(r, { lp, drive, oscA, oscB, oscC, oscD, amLfo, exBp, exG });
+
+    /* ── Tyres ───── */
+    const tyres = this._keep(g, this._gain(LEVEL.tyres, g.out));
+    // squeal: two resonant bands with a wobbling centre
+    const sq1 = this._keep(g, this._filter('bandpass', 1250, 14));
+    const sq2 = this._keep(g, this._filter('bandpass', 1900, 11));
+    const sqG = this._keep(g, this._gain(0, tyres));
+    const sq2G = this._keep(g, this._gain(0.55, sqG));
+    white.connect(sq1); white.connect(sq2);
+    sq1.connect(sqG); sq2.connect(sq2G);
+    this._lfo(g, 5.7, 70, sq1.frequency);
+    this._lfo(g, 3.1, 90, sq2.frequency);
+    this._lfo(g, 1.7, 40, sq1.frequency, 'triangle');
+    // scrub: broadband lower skid
+    const skBp = this._keep(g, this._filter('bandpass', 420, 0.9));
+    const skG = this._keep(g, this._gain(0, tyres));
+    white.connect(skBp);
+    skBp.connect(skG);
+    // gravel / grass: lowpassed brown noise, choppy amplitude
+    const grLp = this._keep(g, this._filter('lowpass', 650, 0.8));
+    const grAm = this._keep(g, this._gain(0.6));
+    const grG = this._keep(g, this._gain(0, tyres));
+    brown.connect(grLp);
+    grLp.connect(grAm);
+    grAm.connect(grG);
+    const grHi = this._keep(g, this._filter('bandpass', 2600, 1.2));
+    const grHiG = this._keep(g, this._gain(0.25, grAm));
+    white.connect(grHi);
+    grHi.connect(grHiG);
+    this._lfo(g, 17, 0.25, grAm.gain, 'square');
+    this._lfo(g, 6.3, 0.18, grAm.gain);
+    this._lfo(g, 2.2, 0.12, grAm.gain, 'triangle');
+    Object.assign(r, { sq1, sq2, sqG, skG, skBp, grG, grLp });
+
+    /* ── Road and wind ───── */
+    const rdLp = this._keep(g, this._filter('lowpass', 250, 0.7));
+    const rdG = this._keep(g, this._gain(0, g.out));
+    brown.connect(rdLp);
+    rdLp.connect(rdG);
+    const wdHp = this._keep(g, this._filter('highpass', 700, 0.6));
+    const wdLp = this._keep(g, this._filter('lowpass', 5000, 0.5));
+    const wdG = this._keep(g, this._gain(0, g.out));
+    white.connect(wdHp);
+    wdHp.connect(wdLp);
+    wdLp.connect(wdG);
+    this._lfo(g, 0.37, 220, wdHp.frequency);
+    Object.assign(r, { rdLp, rdG, wdHp, wdLp, wdG });
+
+    /* ── Boost whoosh ───── */
+    const bsBp = this._keep(g, this._filter('bandpass', 1200, 1.4));
+    const bsG = this._keep(g, this._gain(0, g.out));
+    white.connect(bsBp);
+    bsBp.connect(bsG);
+    this._lfo(g, 2.3, 500, bsBp.frequency);
+    const bsTone = this._osc('sawtooth', 110);
+    const bsToneLp = this._keep(g, this._filter('lowpass', 900, 3, bsG));
+    const bsToneG = this._keep(g, this._gain(0.08, bsToneLp));
+    bsTone.connect(bsToneG);
+    this._startSrc(g, bsTone);
+    Object.assign(r, { bsG, bsBp, bsTone });
+
+    /* ── Rival engines ───── */
+    r.rivals = [];
+    for (let i = 0; i < 3; i++) {
+      const pan = this._panner(0);
+      const vg = this._keep(g, this._gain(0, pan || g.out));
+      if (pan) { this._keep(g, pan); pan.connect(g.out); }
+      const vlp = this._keep(g, this._filter('lowpass', 900, 1.5, vg));
+      const o1 = this._osc('sawtooth', 60);
+      const o2 = this._osc('sine', 30);
+      const o2g = this._keep(g, this._gain(0.7, vlp));
+      o1.connect(vlp);
+      o2.connect(o2g);
+      this._startSrc(g, o1);
+      this._startSrc(g, o2);
+      r.rivals.push({ gain: vg, pan, lp: vlp, o1, o2, detune: rand(0.94, 1.06) });
+    }
+
+    this._startSrc(g, white, true);
+    this._startSrc(g, brown, true);
+
+    this.race = r;
+    this._lastT = t;
+    this._overrun = 0;
+    this._blip = 0;
+    this._prevThrottle = 0;
+    this._buildAmbience();
+  }
+
+  updateCar(state) {
+    const r = this.race;
+    if (!r || !this.ctx) return;
+    const s = state || {};
+    const t = this.ctx.currentTime;
+    const dt = clamp(t - this._lastT, 0, 0.1);
+    this._lastT = t;
+
+    const speed = Math.max(0, num(s.speed));
+    const gear = num(s.gear) | 0;
+    const throttle = clamp(num(s.throttle), 0, 1);
+    const brake = clamp(num(s.brake), 0, 1);
+    const slip = clamp(num(s.slip), 0, 1);
+    const air = !!s.air;
+    const off = !!s.offTrack && !air;
+    const boost = !!s.boost;
+    let rpm = clamp(num(s.rpm, 0.15), 0, 1.1);
+
+    /* engine */
+    if (air && throttle > 0) rpm = Math.max(rpm, Math.min(1, rpm + 0.35)); // free-rev in the air
+    if (gear === 0 && speed < 0.5) rpm = Math.max(0.15, throttle > 0 ? Math.max(rpm, 0.6) : rpm);
+    this._blip *= Math.exp(-dt / 0.12);
+    rpm = clamp(rpm + this._blip, 0.12, 1.05);
+    this._lastRpm = rpm;
+    const cut = t < this._cutUntil;
+    const load = cut ? 0.15 : throttle;
+
+    const gf = 1 - 0.035 * (clamp(gear, 1, 6) - 1);
+    const f = (40 + 185 * Math.pow(rpm, 1.15)) * gf;
+    const tc = cut ? 0.015 : 0.035;
+    glide(r.oscA.frequency, f, t, tc);
+    glide(r.oscB.frequency, f * 1.006, t, tc);
+    glide(r.oscC.frequency, f * 0.5, t, tc);
+    glide(r.oscD.frequency, f * 2.003, t, tc);
+    glide(r.amLfo.osc.frequency, f * 0.5, t, tc);
+    glide(r.exBp.frequency, f * 3.4, t, 0.05);
+
+    const cutoff = 320 + rpm * 1300 + load * (900 + rpm * 2800) + (boost ? 600 : 0);
+    glide(r.lp.frequency, cutoff, t, 0.06);
+    glide(r.drive.gain, 0.5 + load * 0.75 + rpm * 0.35, t, 0.06);
+    glide(r.engGain.gain, 0.2 + rpm * 0.14 + load * (0.16 + rpm * 0.14), t, cut ? 0.02 : 0.07);
+    glide(r.exG.gain, load * (0.05 + rpm * 0.12), t, 0.08);
+
+    // overrun crackle after lifting at high rpm
+    if (this._prevThrottle > 0 && throttle === 0 && rpm > 0.55 && speed > 8 && !air) this._overrun = 0.9;
+    if (throttle > 0) this._overrun = 0;
+    else this._overrun = Math.max(0, this._overrun - dt);
+    if (this._overrun > 0 && !this.paused && Math.random() < dt * (5 + 14 * this._overrun)) {
+      this._pop(t + rand(0, 0.02), Math.random() < 0.15);
+    }
+    this._prevThrottle = throttle;
+
+    /* tyres */
+    const grip = !air && !off;
+    const sp = clamp(speed / 18, 0, 1);
+    const squeal = grip ? Math.pow(slip, 1.3) * sp : 0;
+    glide(r.sqG.gain, squeal * 0.45, t, 0.06);
+    glide(r.sq1.frequency, 1150 + slip * 450 + sp * 120, t, 0.1);
+    glide(r.sq2.frequency, 1800 + slip * 500, t, 0.1);
+    const scrub = grip ? clamp(slip * 0.8 + brake * 0.25 * sp, 0, 1) * sp : 0;
+    glide(r.skG.gain, scrub * 0.35, t, 0.06);
+    glide(r.grG.gain, off ? 0.12 + clamp(speed / 40, 0, 1) * 0.55 : 0, t, 0.06);
+    glide(r.grLp.frequency, 350 + speed * 12, t, 0.1);
+
+    /* road + wind */
+    glide(r.rdG.gain, air ? 0 : clamp(speed / 60, 0, 1.2) * LEVEL.road, t, 0.1);
+    glide(r.rdLp.frequency, 160 + speed * 6, t, 0.1);
+    const ws = clamp(speed / 80, 0, 1.25);
+    glide(r.wdG.gain, ws * ws * LEVEL.wind * (air ? 1.3 : 1), t, 0.12);
+    glide(r.wdLp.frequency, 2500 + speed * 60, t, 0.15);
+
+    /* boost */
+    glide(r.bsG.gain, boost ? 0.13 : 0, t, boost ? 0.08 : 0.25);
+    glide(r.bsTone.frequency, 90 + speed * 1.2, t, 0.1);
+
+    this._ambTick(t, speed);
+  }
+
+  shift(up) {
+    if (!this._ready() || !this.race) return;
+    const t = this.ctx.currentTime;
+    if (up) {
+      this._cutUntil = t + 0.085;
+      if (this._lastRpm > 0.6 && Math.random() < 0.45) this._pop(t + 0.03, Math.random() < 0.4);
+    } else {
+      this._blip = 0.18; // rev-match blip
+    }
+  }
+
+  // exhaust pop / crackle
+  _pop(t, big) {
+    const d = this.race ? this.race.g.out : this.sfxBus;
+    this._noise({ t, f: rand(600, 2600), q: 1.1, dur: rand(0.02, 0.06), attack: 0.001, gain: rand(0.12, 0.3), dest: d });
+    if (big) this._tone({ t, f: rand(85, 110), f1: 45, dur: 0.08, attack: 0.001, gain: 0.3, dest: d });
+  }
+
+  /* ── One-shot impacts ──────────────────────────────────── */
+
+  impact(strength) {
+    if (!this._ready()) return;
+    const s = clamp(num(strength, 0.5), 0, 1);
+    const t = this.ctx.currentTime;
+    // physics may report the same hit for several frames
+    if (t - this._lastImpact < 0.08 && s <= this._lastImpactStrength + 0.15) return;
+    this._lastImpact = t;
+    this._lastImpactStrength = s;
+    const d = this.sfxBus;
+    const v = this.raceVerb;
+    this._tone({ t, f: rand(85, 105) + 70 * s, f1: 38, glide: 0.15 + 0.12 * s, dur: 0.25 + 0.3 * s, attack: 0.002, gain: 0.25 + 0.6 * s, dest: d });
+    this._noise({ t, f: rand(900, 1500) + s * 1600, q: 0.9, dur: 0.07 + 0.3 * s, attack: 0.002, gain: 0.1 + 0.5 * s, dest: d, send: 0.3, sendDest: v });
+    this._noise({ t, kind: 'brown', filter: 'lowpass', f: 400, dur: 0.12 + 0.2 * s, attack: 0.002, gain: 0.2 + 0.3 * s, dest: d });
+    if (s > 0.35) {
+      const n = 2 + ((s * 5) | 0);
+      for (let i = 0; i < n; i++) {
+        this._noise({ t: t + rand(0.03, 0.25), filter: 'highpass', f: rand(2500, 5000), q: 0.7, dur: rand(0.015, 0.04), attack: 0.001, gain: 0.07 * s, dest: d, pan: rand(-0.6, 0.6) });
+      }
+    }
+    if (s > 0.5) {
+      const f = rand(380, 620);
+      this._tone({ t, type: 'triangle', f, dur: 0.45, attack: 0.002, gain: 0.05 * s, dest: d, send: 0.5, sendDest: v });
+      this._tone({ t, type: 'triangle', f: f * 1.47, dur: 0.3, attack: 0.002, gain: 0.035 * s, dest: d });
+    }
+  }
+
+  land(strength) {
+    if (!this._ready()) return;
+    const s = clamp(num(strength, 0.5), 0, 1);
+    const t = this.ctx.currentTime;
+    if (t - this._lastLand < 0.15) return;
+    this._lastLand = t;
+    const d = this.sfxBus;
+    this._tone({ t, f: 78, f1: 34, glide: 0.2, dur: 0.25 + 0.25 * s, attack: 0.003, gain: 0.2 + 0.55 * s, dest: d });
+    this._noise({ t, kind: 'brown', filter: 'lowpass', f: 600, dur: 0.12 + 0.12 * s, attack: 0.002, gain: 0.15 + 0.35 * s, dest: d });
+    this._tone({ t: t + 0.02, type: 'triangle', f: 190, f1: 95, dur: 0.07, attack: 0.002, gain: 0.07 * s + 0.02, dest: d });
+    if (s > 0.4) this._noise({ t: t + 0.01, f: 1800, q: 1, dur: 0.06, attack: 0.002, gain: 0.08 * s, dest: d });
+  }
+
+  boostPad() {
+    if (!this._ready()) return;
+    const t = this.ctx.currentTime;
+    const d = this.sfxBus;
+    this._noise({ t, f: 400, f1: 3200, glide: 0.55, q: 1.5, dur: 0.75, attack: 0.25, gain: 0.35, dest: d, send: 0.4, sendDest: this.raceVerb });
+    this._tone({ t, f: 220, f1: 880, glide: 0.45, dur: 0.55, attack: 0.08, gain: 0.07, dest: d, send: 0.4, sendDest: this.raceVerb });
+    this._tone({ t: t + 0.04, type: 'triangle', f: 330, f1: 1320, glide: 0.45, dur: 0.5, attack: 0.08, gain: 0.04, dest: d });
+  }
+
+  /* ── Rivals ────────────────────────────────────────────── */
+
+  updateRivals(list) {
+    const r = this.race;
+    if (!r || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const arr = Array.isArray(list) ? list : [];
+    for (let i = 0; i < r.rivals.length; i++) {
+      const v = r.rivals[i];
+      const e = arr[i];
+      if (!e) {
+        glide(v.gain.gain, 0, t, 0.15);
+        continue;
+      }
+      const dist = Math.max(0, num(e.distance, 999));
+      const spd = Math.max(0, num(e.speed));
+      const near = clamp(1 - dist / 80, 0, 1);
+      const vol = LEVEL.rival * near * near * (0.55 + 0.45 * clamp(spd / 40, 0, 1));
+      glide(v.gain.gain, vol, t, 0.1);
+      const f = (48 + Math.min(spd, 95) * 1.6) * v.detune;
+      glide(v.o1.frequency, f, t, 0.12);
+      glide(v.o2.frequency, f * 0.5, t, 0.12);
+      glide(v.lp.frequency, 500 + near * 1500, t, 0.15);
+      if (v.pan) glide(v.pan.pan, clamp(num(e.pan), -1, 1), t, 0.08);
+    }
+  }
+
+  /* ── Ambience ──────────────────────────────────────────── */
+
+  setAmbience(opts) {
+    const o = opts || {};
+    const sc = SCENERIES.includes(o.scenery) ? o.scenery : this.scenery;
+    const env = ENVIRONMENTS.includes(o.environment) ? o.environment : this.environment;
+    const changed = sc !== this.scenery || env !== this.environment;
+    this.scenery = sc;
+    this.environment = env;
+    if (!this.ctx || !this.race) return;
+    if (changed || !this.amb) this._buildAmbience();
+  }
+
+  setCrowdProximity(v) {
+    this.crowdProximity = clamp(num(v), 0, 1);
+    const a = this.amb;
+    if (!a || !a.crowd || !this.ctx) return;
+    glide(a.crowd.level.gain, this._crowdLevel(), this.ctx.currentTime, 0.4);
+  }
+
+  _crowdLevel() {
+    return 0.14 * (0.3 + 0.7 * this.crowdProximity);
+  }
+
+  crowdCheer(intensity) {
+    const a = this.amb;
+    if (!this._ready() || !a || !a.crowd) return;
+    const s = clamp(num(intensity, 0.7), 0, 1);
+    const t = this.ctx.currentTime;
+    const p = a.crowd.cheer.gain;
+    p.cancelScheduledValues(t);
+    p.setValueAtTime(Math.max(0.0001, p.value), t);
+    p.linearRampToValueAtTime(0.25 + 0.75 * s, t + 0.35 + 0.2 * s);
+    p.setTargetAtTime(0, t + 0.6 + 0.4 * s, 0.6 + 0.8 * s);
+    // a few whistles in the stands
+    if (s > 0.45) {
+      const n = 1 + ((s * 3) | 0);
+      for (let i = 0; i < n; i++) {
+        const st = t + rand(0.1, 0.9);
+        const f0 = rand(1800, 2600);
+        this._tone({ t: st, f: f0, f1: f0 * rand(1.15, 1.35), glide: 0.25, dur: rand(0.35, 0.7), attack: 0.05, gain: 0.012 * s, dest: a.g.out, pan: rand(-0.8, 0.8), send: 0.7, sendDest: this.raceVerb });
+      }
+    }
+  }
+
+  _buildAmbience() {
+    if (this.amb) {
+      this._killGroup(this.amb.g, 1.0);
+      this.amb = null;
+    }
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const sc = this.scenery;
+    const env = this.environment;
+    const g = this._group(this.raceBus, this.raceVerb, 0.35);
+    g.out.gain.setTargetAtTime(LEVEL.ambience, t, 0.5);
+    const a = { g, crowd: null, birds: false, nextBird: t + rand(2, 5), nextSwell: t + rand(4, 9) };
+
+    const white = this._noiseSrc('white');
+    this._startSrc(g, white, true);
+
+    /* wind */
+    const W = {
+      normal: { f: 450, q: 0.6, lvl: 0.05, gust: 0.55 },
+      daytona: { f: 380, q: 0.5, lvl: 0.03, gust: 0.35 },
+      mountain: { f: 950, q: 0.8, lvl: 0.11, gust: 0.85 },
+    }[sc];
+    let wf = W.f;
+    let wl = W.lvl;
+    if (env === 'snowy') { wf *= 0.5; wl *= 0.75; }
+    if (env === 'rainy' || env === 'cloudy') wl *= 1.15;
+    const wBp = this._keep(g, this._filter('bandpass', wf, W.q));
+    const wG = this._keep(g, this._gain(wl * (1 - W.gust * 0.5), g.out));
+    white.connect(wBp);
+    let wTail = wBp;
+    if (env === 'snowy') {
+      wTail = this._keep(g, this._filter('lowpass', 520, 0.5));
+      wBp.connect(wTail);
+    }
+    wTail.connect(wG);
+    this._lfo(g, rand(0.07, 0.1), wl * W.gust * 0.3, wG.gain);
+    this._lfo(g, rand(0.025, 0.035), wl * W.gust * 0.25, wG.gain);
+    this._lfo(g, rand(0.05, 0.08), wf * 0.35, wBp.frequency);
+    if (sc === 'mountain' && env !== 'snowy') {
+      // high whistling gusts
+      const wh = this._keep(g, this._filter('bandpass', 1700, 12));
+      const whG = this._keep(g, this._gain(0.012, g.out));
+      white.connect(wh);
+      wh.connect(whG);
+      this._lfo(g, 0.13, 420, wh.frequency);
+      this._lfo(g, 0.047, 0.011, whG.gain);
+    }
+
+    /* rain */
+    if (env === 'rainy') {
+      const rHp = this._keep(g, this._filter('highpass', 1800, 0.5));
+      const rLp = this._keep(g, this._filter('lowpass', 8000, 0.5));
+      const rG = this._keep(g, this._gain(0.075, g.out));
+      white.connect(rHp);
+      rHp.connect(rLp);
+      rLp.connect(rG);
+      const brown = this._noiseSrc('brown');
+      const rumble = this._keep(g, this._filter('lowpass', 500, 0.5));
+      const rbG = this._keep(g, this._gain(0.05, g.out));
+      brown.connect(rumble);
+      rumble.connect(rbG);
+      this._startSrc(g, brown, true);
+      this._lfo(g, 0.06, 0.015, rG.gain);
+    }
+
+    /* crowd (daytona only) */
+    if (sc === 'daytona') {
+      const pink = this._noiseSrc('pink');
+      const level = this._keep(g, this._gain(0, g.out));
+      level.gain.setTargetAtTime(this._crowdLevel(), t, 0.8);
+      const murmur = this._keep(g, this._gain(0.82, level));
+      this._lfo(g, 3.7, 0.08, murmur.gain);
+      this._lfo(g, 5.3, 0.06, murmur.gain);
+      // vowel-ish formants with independent slow swells
+      for (const [f, q, amp, r1, r2] of [[420, 2.2, 1.0, 0.06, 0.017], [850, 2.6, 0.75, 0.09, 0.023], [1650, 3, 0.4, 0.11, 0.031]]) {
+        const bp = this._keep(g, this._filter('bandpass', f, q));
+        const fg = this._keep(g, this._gain(amp * 0.75, murmur));
+        pink.connect(bp);
+        bp.connect(fg);
+        this._lfo(g, r1 * rand(0.8, 1.2), amp * 0.2, fg.gain);
+        this._lfo(g, r2 * rand(0.8, 1.2), amp * 0.15, fg.gain);
+        this._lfo(g, r1 * 0.5, f * 0.08, bp.frequency);
+      }
+      // cheer layer: brighter, wider band, swelled by crowdCheer()
+      const cBp = this._keep(g, this._filter('bandpass', 1100, 0.6));
+      const cHs = this._keep(g, this._filter('peaking', 2400, 1));
+      cHs.gain.setValueAtTime(5, t);
+      const cheer = this._keep(g, this._gain(0, level));
+      pink.connect(cBp);
+      cBp.connect(cHs);
+      cHs.connect(cheer);
+      this._startSrc(g, pink, true);
+      a.crowd = { level, cheer };
+    }
+
+    a.birds = (sc === 'normal' && env === 'sunny') || (sc === 'mountain' && (env === 'sunny' || env === 'sunset'));
+    this.amb = a;
+  }
+
+  _ambTick(t, speed) {
+    const a = this.amb;
+    if (!a || this.paused || !this.enabled) return;
+    if (a.birds && t >= a.nextBird) {
+      a.nextBird = t + rand(3, 9);
+      this._bird(t + 0.02, a.g.out);
+    }
+    if (a.crowd && t >= a.nextSwell) {
+      a.nextSwell = t + rand(6, 14);
+      // small random "ooh" swell in the stands
+      const p = a.crowd.cheer.gain;
+      if (p.value < 0.05) {
+        p.cancelScheduledValues(t);
+        p.setValueAtTime(Math.max(0.0001, p.value), t);
+        p.linearRampToValueAtTime(rand(0.08, 0.2), t + rand(0.6, 1.2));
+        p.setTargetAtTime(0, t + 1.4, 0.8);
+      }
+    }
+  }
+
+  _bird(t, dest) {
+    const n = 2 + ((Math.random() * 4) | 0);
+    const base = rand(2600, 4200);
+    const pan = rand(-0.85, 0.85);
+    const kind = pick(['up', 'down', 'trill']);
+    let st = t;
+    for (let i = 0; i < n; i++) {
+      const f0 = base * rand(0.95, 1.05);
+      const f1 = kind === 'up' ? f0 * 1.35 : kind === 'down' ? f0 * 0.72 : f0 * 1.12;
+      const dur = kind === 'trill' ? 0.045 : rand(0.07, 0.11);
+      this._tone({ t: st, f: f0, f1, glide: dur * 0.8, dur, attack: 0.006, gain: 0.02, dest, pan, send: 0.8, sendDest: this.raceVerb });
+      st += dur + (kind === 'trill' ? 0.02 : rand(0.05, 0.12));
+    }
+  }
+}
+
+export const audio = new GameAudio();
+export default audio;

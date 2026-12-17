@@ -1,0 +1,15 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+freebuff-sites-build/
+
+# local runtime data
+data/
+.freebuff/
+.cloud-attachments/
+
+# OS / editor
+.DS_Store
+*.log

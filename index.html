@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>TrackForge — forge it. race it.</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0d10'/%3E%3Cpath d='M7 9 H25 M16 9 V24' stroke='%23ff5a1f' stroke-width='3.6' fill='none' stroke-linecap='round'/%3E%3Cpath d='M9 24 H23' stroke='%23e9e6df' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <canvas id="scene"></canvas>
+
+  <!-- ── Home menu ─────────────────────────────────────────── -->
+  <section id="home" hidden>
+    <div class="home-card">
+      <header class="home-brand">
+        <h1>TRACK<span>FORGE</span></h1>
+        <p>Forge a circuit. Race the world on it.</p>
+      </header>
+
+      <div id="partyTag" class="party-tag">Not logged in</div>
+
+      <nav class="home-menu" id="homeMenu">
+        <button id="btnResume" class="btn primary home-btn" hidden>Resume race</button>
+        <button id="btnDraw" class="btn home-btn">Draw track</button>
+        <button id="btnCommunity" class="btn home-btn">Community tracks</button>
+        <button id="btnGarage" class="btn home-btn">Garage</button>
+        <button id="btnParty" class="btn home-btn">Co-op party</button>
+        <button id="btnSettings" class="btn home-btn">Settings</button>
+      </nav>
+
+      <div id="settings" class="settings" hidden>
+        <div class="setting-group">
+          <p class="eyebrow">GRAPHICS</p>
+          <div class="seg" id="qualitySeg">
+            <button type="button" data-q="low">Low</button>
+            <button type="button" data-q="medium">Medium</button>
+            <button type="button" data-q="high">High</button>
+          </div>
+          <p class="hint" id="qualityHint"></p>
+        </div>
+
+        <div class="setting-group">
+          <p class="eyebrow">SOUND</p>
+          <div class="seg" id="soundSeg">
+            <button type="button" data-sound="on">On</button>
+            <button type="button" data-sound="off">Off</button>
+          </div>
+          <label class="slider-row"><span>Volume</span><input type="range" id="volume" min="0" max="100" step="1" value="80" /><b id="volumeVal">80</b></label>
+        </div>
+
+        <div class="setting-group">
+          <p class="eyebrow">AI DRIVERS</p>
+          <div class="seg" id="aiSeg">
+            <button type="button" data-ai="on">On</button>
+            <button type="button" data-ai="off">Off</button>
+          </div>
+          <p class="hint" id="aiHint"></p>
+        </div>
+
+        <div class="setting-group">
+          <p class="eyebrow">RIVAL DIFFICULTY</p>
+          <div class="seg" id="diffSeg">
+            <button type="button" data-diff="easy">Easy</button>
+            <button type="button" data-diff="normal">Normal</button>
+            <button type="button" data-diff="hard">Hard</button>
+          </div>
+          <p class="hint" id="diffHint"></p>
+        </div>
+
+        <div class="setting-group">
+          <p class="eyebrow">ENVIRONMENT</p>
+          <div class="env-grid" id="envSeg">
+            <button type="button" data-env="sunny"><b>Sunny</b><i>Clear and bright</i></button>
+            <button type="button" data-env="cloudy"><b>Cloudy</b><i>Soft grey light</i></button>
+            <button type="button" data-env="rainy"><b>Rainy</b><i>Wet track and rain</i></button>
+            <button type="button" data-env="snowy"><b>Snowy</b><i>Snow and ice</i></button>
+            <button type="button" data-env="sunset"><b>Sunset</b><i>Low orange sun</i></button>
+            <button type="button" data-env="evening"><b>Evening</b><i>Night race lights</i></button>
+          </div>
+          <p class="hint" id="envHint"></p>
+        </div>
+
+        <button id="btnSettingsBack" class="btn ghost wide-btn">Back</button>
+      </div>
+
+      <p class="home-keys">W / ↑ throttle · S / ↓ brake · A D steer · SPACE drift · B look back · 1 camera · R restart · ESC pause</p>
+    </div>
+  </section>
+
+  <!-- ── Co-op party and login ─────────────────────────────── -->
+  <section id="partyPanel" class="overlay" hidden>
+    <div class="party-card">
+      <header class="party-head">
+        <div>
+          <p class="eyebrow">CO-OP PARTY</p>
+          <h2>Drive together</h2>
+        </div>
+        <button id="btnPartyClose" class="btn ghost small-btn">Back</button>
+      </header>
+
+      <div id="authView">
+        <div class="seg auth-tabs" id="authTabs">
+          <button type="button" data-auth="login" class="is-active">Log in</button>
+          <button type="button" data-auth="signup">Create profile</button>
+        </div>
+        <form id="authForm" class="auth-form" autocomplete="off">
+          <label id="authNameRow" hidden>Driver name
+            <input id="authName" maxlength="16" placeholder="e.g. Alex" />
+          </label>
+          <label>Email
+            <input id="authEmail" type="email" placeholder="you@example.com" />
+          </label>
+          <label>Password
+            <input id="authPass" type="password" placeholder="At least 4 characters" />
+          </label>
+          <p id="authMsg" class="form-msg"></p>
+          <button id="btnAuthSubmit" type="submit" class="btn primary wide-btn">Log in</button>
+        </form>
+        <p class="party-note">Profiles stay on this device. Passwords are hashed before they are saved.</p>
+      </div>
+
+      <div id="lobbyView" hidden>
+        <div class="profile-row">
+          <div class="avatar" id="profileDot"></div>
+          <div class="profile-id"><b id="lobbyName"></b><span id="lobbyEmail"></span></div>
+          <button id="btnLogout" class="btn ghost small-btn">Log out</button>
+        </div>
+
+        <div id="partyHome">
+          <p class="party-copy">Start a party and share the 5-letter code. Or enter a friend's code to join their party.</p>
+          <button id="btnCreateParty" class="btn primary wide-btn">Create party</button>
+          <div class="or-line"><span>or join with a code</span></div>
+          <form id="joinForm" class="join-row">
+            <input id="partyCodeInput" maxlength="5" placeholder="ABC12" autocapitalize="characters" spellcheck="false" />
+            <button id="btnJoinParty" type="submit" class="btn">Join</button>
+          </form>
+          <p id="partyHomeMsg" class="form-msg"></p>
+        </div>
+
+        <div id="partyRoom" hidden>
+          <div class="room-code-row">
+            <div><span class="label">PARTY CODE</span><strong id="roomCode">-----</strong></div>
+            <button id="btnCopyCode" class="btn ghost small-btn">Copy code</button>
+          </div>
+          <p id="roomStatus" class="room-status"></p>
+          <p class="label">DRIVERS (<span id="memberCount">1</span>)</p>
+          <ul id="partyMembers" class="member-list"></ul>
+          <p id="roomHint" class="party-note"></p>
+          <button id="btnLeaveParty" class="btn ghost wide-btn">Leave party</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Track drawing board ───────────────────────────────── -->
+  <section id="menu" hidden>
+    <canvas id="board"></canvas>
+
+    <header class="brand">
+      <h1>TRACK<span>FORGE</span></h1>
+      <p>Forge a circuit. Race the world on it.</p>
+    </header>
+
+    <div id="boardTip" class="board-tip">Drag a loop on the map</div>
+
+    <aside id="toolbar" class="toolbar" aria-label="Track tools">
+      <p class="eyebrow">TOOLS</p>
+      <button type="button" class="tool is-active" data-tool="draw"><b>Draw track</b><i>Drag a new loop</i></button>
+      <button type="button" class="tool" data-tool="jump"><b>Jump ramp</b><i>Click the track to add one. Click a jump to remove it.</i></button>
+      <button type="button" class="tool" data-tool="hill"><b>Hill</b><i>Click where the road should climb. The crest sits where you click.</i></button>
+      <div class="seg seg-mini" id="hillSizeSeg">
+        <button type="button" data-hill="low">Low</button>
+        <button type="button" data-hill="medium" class="is-active">Medium</button>
+        <button type="button" data-hill="high">High</button>
+      </div>
+      <button type="button" class="tool" data-tool="boost"><b>Boost pad</b><i>A glowing strip that fires you forward. Drive over the middle.</i></button>
+      <p class="tool-count" id="itemCount">Nothing placed</p>
+      <button type="button" id="btnClearItems" class="btn ghost tool-clear" disabled>Remove all</button>
+
+      <p class="eyebrow tool-sep">ELEVATION</p>
+      <canvas id="profile" class="profile"></canvas>
+      <p class="hint" id="profileHint">Gentle rolling road.</p>
+
+      <p class="eyebrow tool-sep">SCENERY</p>
+      <div class="seg" id="scenerySeg">
+        <button type="button" data-scenery="normal" class="is-active">Normal</button>
+        <button type="button" data-scenery="daytona">Daytona</button>
+        <button type="button" data-scenery="mountain">Mountain</button>
+      </div>
+      <p class="hint" id="sceneryHint">Grass, trees and one grandstand.</p>
+    </aside>
+
+    <div class="menu-bar">
+      <div class="paints" id="paints">
+        <span class="label">PAINT</span>
+        <button class="swatch is-active" style="--c:#ff5a1f" data-color="#ff5a1f" aria-label="Forge orange"></button>
+        <button class="swatch" style="--c:#e9e6df" data-color="#e9e6df" aria-label="Pearl white"></button>
+        <button class="swatch" style="--c:#1b3fa8" data-color="#1b3fa8" aria-label="Midnight blue"></button>
+        <button class="swatch" style="--c:#b3121c" data-color="#b3121c" aria-label="Race red"></button>
+        <button class="swatch" style="--c:#33363b" data-color="#33363b" aria-label="Nardo grey"></button>
+        <button class="swatch" style="--c:#0f6b46" data-color="#0f6b46" aria-label="British green"></button>
+      </div>
+      <div class="menu-actions">
+        <button id="btnHome" class="btn ghost">Home</button>
+        <button id="btnRandom" class="btn ghost">Random track</button>
+        <button id="btnClear" class="btn ghost">Clear</button>
+        <button id="btnPost" class="btn ghost" disabled>Post track</button>
+        <button id="btnDrive" class="btn primary" disabled>Drive</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── Race HUD ──────────────────────────────────────────── -->
+  <div id="hud" hidden>
+    <div class="panel laps">
+      <div class="lap-line"><span>LAP</span><strong><span id="lapNo">1</span><em>/ 3</em></strong></div>
+      <div class="stat"><span>POS</span><b id="pos">5 / 5</b></div>
+      <div class="stat"><span>TIME</span><b id="lapTime">0:00.000</b></div>
+      <div class="stat"><span>BEST</span><b id="bestTime">--:--.---</b></div>
+      <div class="stat"><span>LAST</span><b id="lastTime">--:--.---</b></div>
+      <div class="stat"><span>CAM</span><b id="camMode">CHASE</b></div>
+      <div class="sectors" id="sectors">
+        <div class="sector"><span>S1</span><b>--.---</b></div>
+        <div class="sector"><span>S2</span><b>--.---</b></div>
+        <div class="sector"><span>S3</span><b>--.---</b></div>
+      </div>
+    </div>
+    <div id="sectorFlash" class="sector-flash"></div>
+    <div id="lookBack" class="look-back">REAR VIEW</div>
+
+    <canvas id="minimap" width="260" height="260"></canvas>
+
+    <div class="speedo">
+      <canvas id="gauge" width="300" height="300"></canvas>
+      <div class="readout"><span id="speed">0</span><i>km/h</i></div>
+      <div class="gear">GEAR <b id="gear">N</b></div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+    <div id="partyHud" class="party-hud" hidden></div>
+    <div id="offTrack" class="off-track">OFF TRACK</div>
+    <div class="controls">W / ↑ throttle · S / ↓ brake · A D steer · SPACE drift · B look back · 1 camera · R restart · ESC menu</div>
+  </div>
+
+  <!-- ── Results ───────────────────────────────────────────── -->
+  <div id="results" hidden>
+    <div class="card">
+      <p class="eyebrow">CHECKERED FLAG</p>
+      <h2>FINISH</h2>
+      <div class="total" id="resTotal">0:00.000</div>
+      <div class="place" id="resPlace">POSITION 5 / 5</div>
+      <ol id="resLaps"></ol>
+      <p id="resCommunity" class="res-community" hidden></p>
+      <div class="actions">
+        <button id="btnAgain" class="btn primary">Race again</button>
+        <button id="btnNew" class="btn ghost">New track</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Community tracks ──────────────────────────────────── -->
+  <section id="communityPanel" class="overlay" hidden>
+    <div class="party-card community-card">
+      <header class="party-head">
+        <div>
+          <p class="eyebrow" id="communityEyebrow">COMMUNITY</p>
+          <h2 id="communityTitle">Community tracks</h2>
+        </div>
+        <button id="btnCommunityClose" class="btn ghost small-btn">Back</button>
+      </header>
+
+      <div id="communityList">
+        <div class="community-bar">
+          <div class="seg" id="communitySort">
+            <button type="button" data-sort="new" class="is-active">Newest</button>
+            <button type="button" data-sort="popular">Most raced</button>
+            <button type="button" data-sort="mine">Mine</button>
+          </div>
+          <input id="communitySearch" placeholder="Search tracks or authors" spellcheck="false" />
+        </div>
+        <p id="communityStatus" class="form-msg"></p>
+        <ul id="trackGrid" class="track-grid"></ul>
+      </div>
+
+      <div id="communityDetail" hidden></div>
+    </div>
+  </section>
+
+  <!-- ── Post a track ──────────────────────────────────────── -->
+  <section id="postPanel" class="overlay" hidden>
+    <div class="party-card post-card">
+      <header class="party-head">
+        <div>
+          <p class="eyebrow">SHARE YOUR CIRCUIT</p>
+          <h2>Post to community</h2>
+        </div>
+        <button id="btnPostClose" class="btn ghost small-btn">Cancel</button>
+      </header>
+      <canvas id="postPreview" class="post-preview"></canvas>
+      <form id="postForm" class="auth-form" autocomplete="off">
+        <label>Track name
+          <input id="postName" maxlength="32" placeholder="e.g. Harbour Hairpins" />
+        </label>
+        <label>Driver name
+          <input id="postDriver" maxlength="16" placeholder="Your name" />
+        </label>
+        <p id="postMsg" class="form-msg"></p>
+        <button id="btnPostSubmit" type="submit" class="btn primary wide-btn">Post track</button>
+      </form>
+      <p class="party-note" id="postNote">Other drivers can race it and their lap times show on its page.</p>
+    </div>
+  </section>
+
+  <!-- ── Garage ────────────────────────────────────────────── -->
+  <section id="garage" hidden>
+    <canvas id="garageView"></canvas>
+    <header class="garage-head">
+      <p class="eyebrow">GARAGE</p>
+      <h2 id="garageName">GT</h2>
+      <p id="garageTag"></p>
+      <div class="garage-stats" id="garageStats"></div>
+    </header>
+    <aside class="garage-panel">
+      <p class="eyebrow">BODY</p>
+      <div id="bodyList" class="body-list"></div>
+      <p class="eyebrow">PAINT</p>
+      <div id="garagePaints" class="garage-paints"></div>
+      <p class="eyebrow">RIMS</p>
+      <div class="seg" id="rimSeg"></div>
+      <p class="eyebrow">WING</p>
+      <div class="seg" id="wingSeg"></div>
+      <p class="eyebrow">LIVERY</p>
+      <div class="seg seg-wrap" id="liverySeg"></div>
+      <div class="livery-row">
+        <label>Accent <input type="color" id="accentPicker" value="#f2f3f5" /></label>
+        <label>Number <input id="carNumber" maxlength="2" value="38" inputmode="numeric" /></label>
+      </div>
+    </aside>
+    <p class="garage-hint">Drag to turn the car</p>
+    <div class="garage-actions">
+      <button id="btnGarageBack" class="btn ghost">Back</button>
+      <button id="btnGarageDraw" class="btn primary">Draw a track</button>
+    </div>
+  </section>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

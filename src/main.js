@@ -1,0 +1,2678 @@
+import * as THREE from 'three';
+import './style.css';
+import { createStage } from './scene.js';
+import { createTrack, JUMP_LENGTH, BOOST_LENGTH, HILL_HEIGHTS, elevationAtLap } from './track.js';
+import { createCar, CAR_BODIES } from './car.js';
+import { audio } from './audio.js';
+import { community, savedDriverName, saveDriverName } from './community.js';
+import { createCommunityPanel } from './communityPanel.js';
+import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
+import { CarPhysics } from './physics.js';
+import { RivalField, DIFFICULTY } from './rivals.js';
+import { PartyManager } from './party.js';
+
+const $ = (id) => document.getElementById(id);
+
+const stage = createStage();
+
+const menuEl = $('menu');
+const board = $('board');
+const boardCtx = board.getContext('2d');
+const tipEl = $('boardTip');
+const btnDrive = $('btnDrive');
+const btnRandom = $('btnRandom');
+const btnClear = $('btnClear');
+const hud = $('hud');
+const resultsEl = $('results');
+const lapNoEl = $('lapNo');
+const lapTimeEl = $('lapTime');
+const bestTimeEl = $('bestTime');
+const lastTimeEl = $('lastTime');
+const speedEl = $('speed');
+const gearEl = $('gear');
+const toastEl = $('toast');
+const offTrackEl = $('offTrack');
+const minimap = $('minimap');
+const mapCtx = minimap.getContext('2d');
+const gauge = $('gauge');
+const gaugeCtx = gauge.getContext('2d');
+const posEl = $('pos');
+const homeEl = $('home');
+const settingsEl = $('settings');
+const qualitySeg = $('qualitySeg');
+const qualityHint = $('qualityHint');
+const btnResume = $('btnResume');
+const homeMenuEl = $('homeMenu');
+const envSeg = $('envSeg');
+const envHint = $('envHint');
+const aiSeg = $('aiSeg');
+const aiHint = $('aiHint');
+const diffSeg = $('diffSeg');
+const diffHint = $('diffHint');
+const toolbarEl = $('toolbar');
+const itemCountEl = $('itemCount');
+const btnClearItems = $('btnClearItems');
+const hillSizeSeg = $('hillSizeSeg');
+const profileCanvas = $('profile');
+const profileCtx = profileCanvas.getContext('2d');
+const profileHint = $('profileHint');
+const btnPost = $('btnPost');
+const sectorEls = [...document.querySelectorAll('#sectors .sector')];
+const sectorFlashEl = $('sectorFlash');
+const lookBackEl = $('lookBack');
+const resCommunityEl = $('resCommunity');
+const soundSeg = $('soundSeg');
+const volumeEl = $('volume');
+const volumeValEl = $('volumeVal');
+const scenerySeg = $('scenerySeg');
+const sceneryHint = $('sceneryHint');
+const partyTagEl = $('partyTag');
+const partyPanel = $('partyPanel');
+const authView = $('authView');
+const authTabs = $('authTabs');
+const authForm = $('authForm');
+const authNameRow = $('authNameRow');
+const authNameEl = $('authName');
+const authEmailEl = $('authEmail');
+const authPassEl = $('authPass');
+const authMsgEl = $('authMsg');
+const btnAuthSubmit = $('btnAuthSubmit');
+const lobbyView = $('lobbyView');
+const profileDot = $('profileDot');
+const lobbyNameEl = $('lobbyName');
+const lobbyEmailEl = $('lobbyEmail');
+const partyHomeEl = $('partyHome');
+const partyRoomEl = $('partyRoom');
+const partyHomeMsgEl = $('partyHomeMsg');
+const roomCodeEl = $('roomCode');
+const roomStatusEl = $('roomStatus');
+const roomHintEl = $('roomHint');
+const memberCountEl = $('memberCount');
+const partyMembersEl = $('partyMembers');
+const partyCodeInput = $('partyCodeInput');
+const btnCreateParty = $('btnCreateParty');
+const btnJoinParty = $('btnJoinParty');
+const partyHudEl = $('partyHud');
+const camModeEl = $('camMode');
+
+const UP = new THREE.Vector3(0, 1, 0);
+const TOTAL_LAPS = 3;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/* ── Board state ─────────────────────────────────────────── */
+
+let W = window.innerWidth;
+let H = window.innerHeight;
+let draft = [];
+let drawing = false;
+let shapePx = null;
+let shapeMeta = null;
+let worldPts = null;
+let previewPx = null;
+// jump ramps placed on the board, as lap fractions of each ramp's centre
+let jumpsU = [];
+// hill crests { u, h } and boost pad centres, also as lap fractions
+let hills = [];
+let boostsU = [];
+let hillSize = 'medium';
+let tool = 'draw';
+let hoverPx = null;
+const MAX_JUMPS = 8;
+const JUMP_GAP = 55;        // metres between jump centres
+const JUMP_START_CLEAR = 70; // metres after the start line kept free for the grid
+const MAX_HILLS = 6;
+const HILL_GAP = 90;
+const MAX_BOOSTS = 8;
+const BOOST_GAP = 30;
+let carConfig = loadCarConfig();
+let paint = carConfig.paint;
+// the community track being raced, if any: { id, name }
+let raceSource = null;
+let cameraMode = 'chase';
+let authMode = 'login';
+const remoteCars = new Map();
+
+const party = new PartyManager({
+  onAuth: () => updateAuthUI(),
+  onMembers: (list) => {
+    updatePartyUI();
+    syncRemoteCars(list.map((m) => m.id));
+  },
+  onParty: () => {
+    updatePartyUI();
+    refreshBoardState();
+  },
+  onState: (state) => handlePartyState(state),
+  onStart: (payload) => handlePartyStart(payload),
+  onError: (message) => {
+    setPartyMessage(message);
+    showToast(message.toUpperCase(), true, 2200);
+  },
+});
+
+const race = {
+  mode: 'menu',
+  track: null,
+  car: null,
+  phys: null,
+  countdown: 0,
+  stage: -1,
+  distance: 0,
+  lastS: 0,
+  lap: 1,
+  lapClock: 0,
+  best: Infinity,
+  lapTimes: [],
+  total: 0,
+  resumeMode: 'race',
+  progress: 0,
+  rivals: null,
+  map: null,
+  toastTimer: 0,
+  // sectors: the lap is split into thirds by distance
+  sector: 0,
+  sectorStart: 0,
+  curSectors: [null, null, null],
+  curColors: [null, null, null],
+  lapSectors: [],
+  bestSectors: [Infinity, Infinity, Infinity],
+  trackKey: '',
+  topSpeed: 0,
+  lookBack: false,
+  gear: 0,
+};
+
+/* ── Graphics settings ───────────────────────────────────── */
+
+const QUALITY_NOTES = {
+  low: 'Fastest. No shadows, no glow, lower resolution.',
+  medium: 'Shadows on, no glow, normal resolution.',
+  high: 'Best look. Shadows, glow and high resolution.',
+};
+
+const ENV_NOTES = {
+  sunny: 'Clear blue sky, bright sun and dry grip.',
+  cloudy: 'Grey sky with soft light and no hard shadows.',
+  rainy: 'Rain, grey sky and a wet, shiny track.',
+  snowy: 'Falling snow, white ground and a cold sky.',
+  sunset: 'Low orange sun, long shadows and warm light.',
+  evening: 'Night sky, stars and glowing track floodlights.',
+};
+
+const AI_NOTES = {
+  on: 'Four rival cars race with you.',
+  off: 'No rival cars. Drive alone or with your party.',
+};
+
+const SCENERY_NOTES = {
+  normal: 'Grass, trees and one grandstand.',
+  daytona: 'Towering multi-tier stands and catchfences around the whole circuit.',
+  mountain: 'Cliffside granite wall, stone parapet and deep alpine valley.',
+};
+
+let quality = 'high';
+let environment = 'sunny';
+let scenery = 'normal';
+let aiEnabled = true;
+let difficulty = 'normal';
+try {
+  quality = localStorage.getItem('apex-quality') || 'high';
+  environment = localStorage.getItem('apex-environment') || 'sunny';
+  scenery = localStorage.getItem('apex-scenery') || 'normal';
+  aiEnabled = localStorage.getItem('apex-ai') !== 'off';
+  difficulty = localStorage.getItem('apex-difficulty') || 'normal';
+} catch { /* noop */ }
+if (!DIFFICULTY[difficulty]) difficulty = 'normal';
+if (!QUALITY_NOTES[quality]) quality = 'high';
+if (!ENV_NOTES[environment]) environment = 'sunny';
+if (!SCENERY_NOTES[scenery]) scenery = 'normal';
+
+const isNightEnv = (name) => name === 'evening' || name === 'rainy' || name === 'snowy';
+
+function applyQuality(name) {
+  quality = stage.setQuality(name);
+  try { localStorage.setItem('apex-quality', quality); } catch { /* noop */ }
+  qualitySeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.q === quality);
+  });
+  qualityHint.textContent = QUALITY_NOTES[quality];
+}
+
+function applyAI(on) {
+  aiEnabled = !!on;
+  try { localStorage.setItem('apex-ai', aiEnabled ? 'on' : 'off'); } catch { /* noop */ }
+  aiSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', (b.dataset.ai === 'on') === aiEnabled);
+  });
+  const midRace = race.track && race.mode === 'paused';
+  aiHint.textContent = AI_NOTES[aiEnabled ? 'on' : 'off'] + (midRace ? ' Takes effect on the next race.' : '');
+}
+
+const DIFF_NOTES = {
+  easy: 'Rivals corner slower and have a lower top speed.',
+  normal: 'Rivals corner a little slower than you.',
+  hard: 'Rivals corner harder and reach a higher top speed.',
+};
+
+function applyDifficulty(name) {
+  difficulty = DIFFICULTY[name] ? name : 'normal';
+  try { localStorage.setItem('apex-difficulty', difficulty); } catch { /* noop */ }
+  diffSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.diff === difficulty);
+  });
+  diffHint.textContent = DIFF_NOTES[difficulty];
+  // takes effect at once, also mid-race
+  if (race.rivals) race.rivals.setDifficulty(difficulty);
+}
+
+let soundOn = true;
+let volume = 0.8;
+try {
+  soundOn = localStorage.getItem('tf-sound') !== 'off';
+  const v = parseFloat(localStorage.getItem('tf-volume'));
+  if (Number.isFinite(v)) volume = clamp(v, 0, 1);
+} catch { /* noop */ }
+
+function applySound(on, vol = volume) {
+  soundOn = !!on;
+  volume = clamp(vol, 0, 1);
+  try {
+    localStorage.setItem('tf-sound', soundOn ? 'on' : 'off');
+    localStorage.setItem('tf-volume', String(volume));
+  } catch { /* noop */ }
+  audio.setEnabled(soundOn);
+  audio.setVolume(volume);
+  soundSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', (b.dataset.sound === 'on') === soundOn);
+  });
+  volumeEl.value = String(Math.round(volume * 100));
+  volumeValEl.textContent = String(Math.round(volume * 100));
+  volumeEl.disabled = !soundOn;
+}
+
+function applyScenery(name) {
+  scenery = SCENERY_NOTES[name] ? name : 'normal';
+  try { localStorage.setItem('apex-scenery', scenery); } catch { /* noop */ }
+  scenerySeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.scenery === scenery);
+  });
+  sceneryHint.textContent = SCENERY_NOTES[scenery];
+  audio.setAmbience({ scenery, environment });
+}
+
+function applyEnvironment(name) {
+  environment = stage.setEnvironment(name);
+  try { localStorage.setItem('apex-environment', environment); } catch { /* noop */ }
+  envSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.env === environment);
+  });
+  envHint.textContent = ENV_NOTES[environment];
+  audio.setAmbience({ scenery, environment });
+  if (race.track) race.track.setEnvironment(environment);
+  const night = isNightEnv(environment);
+  if (race.car) race.car.setNight(night);
+  if (race.rivals) race.rivals.rivals.forEach((r) => r.car.setNight(night));
+  for (const rc of remoteCars.values()) rc.car.setNight(night);
+}
+
+/* ── Canvas sizing ───────────────────────────────────────── */
+
+function fitCanvas(canvas, ctx, w, h) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  fitCanvas(board, boardCtx, W, H);
+  fitCanvas(minimap, mapCtx, 260, 260);
+  fitCanvas(gauge, gaugeCtx, 300, 300);
+}
+
+/* ── Board drawing ───────────────────────────────────────── */
+
+function drawBackdrop(g) {
+  const bg = g.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#0e1713');
+  bg.addColorStop(0.55, '#0a100d');
+  bg.addColorStop(1, '#070b09');
+  g.fillStyle = bg;
+  g.fillRect(0, 0, W, H);
+
+  const light = g.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, Math.max(W, H) * 0.7);
+  light.addColorStop(0, 'rgba(60, 100, 74, 0.3)');
+  light.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = light;
+  g.fillRect(0, 0, W, H);
+
+  const step = 54;
+  g.lineWidth = 1;
+  g.strokeStyle = 'rgba(160, 230, 190, 0.06)';
+  g.beginPath();
+  for (let x = 0; x <= W; x += step) {
+    g.moveTo(x + 0.5, 0);
+    g.lineTo(x + 0.5, H);
+  }
+  for (let y = 0; y <= H; y += step) {
+    g.moveTo(0, y + 0.5);
+    g.lineTo(W, y + 0.5);
+  }
+  g.stroke();
+
+  // soft contour rings, like a site plan
+  g.strokeStyle = 'rgba(130, 210, 160, 0.05)';
+  for (let i = 1; i <= 7; i++) {
+    g.beginPath();
+    g.ellipse(W / 2, H / 2, 120 + i * 108, 80 + i * 74, -0.22, 0, Math.PI * 2);
+    g.stroke();
+  }
+
+  // small crosshair marks
+  g.strokeStyle = 'rgba(170, 240, 200, 0.14)';
+  for (let x = step * 3; x < W; x += step * 6) {
+    for (let y = step * 3; y < H; y += step * 6) {
+      g.beginPath();
+      g.moveTo(x - 4, y);
+      g.lineTo(x + 4, y);
+      g.moveTo(x, y - 4);
+      g.lineTo(x, y + 4);
+      g.stroke();
+    }
+  }
+
+  const vignette = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.25, W / 2, H / 2, Math.max(W, H) * 0.78);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(1, 'rgba(0,0,0,0.65)');
+  g.fillStyle = vignette;
+  g.fillRect(0, 0, W, H);
+}
+
+function strokePath(g, pts, close = true) {
+  if (!pts || pts.length < 2) return;
+  g.beginPath();
+  g.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
+  if (close) g.closePath();
+}
+
+function drawBoard(time) {
+  const g = boardCtx;
+  drawBackdrop(g);
+
+  if (previewPx) {
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+
+    g.strokeStyle = 'rgba(0,0,0,0.55)';
+    g.lineWidth = 30;
+    strokePath(g, previewPx);
+    g.stroke();
+
+    g.strokeStyle = '#e9e9e6';
+    g.lineWidth = 26;
+    strokePath(g, previewPx);
+    g.stroke();
+
+    g.strokeStyle = '#3b4046';
+    g.lineWidth = 21;
+    strokePath(g, previewPx);
+    g.stroke();
+    drawElevationTint(g);
+
+    g.setLineDash([12, 12]);
+    g.strokeStyle = 'rgba(255,255,255,0.3)';
+    g.lineWidth = 1.2;
+    strokePath(g, previewPx);
+    g.stroke();
+    g.setLineDash([]);
+
+    // start / finish marker
+    const p0 = previewPx[0];
+    const p1 = previewPx[3] || previewPx[1];
+    const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+    g.save();
+    g.translate(p0.x, p0.y);
+    g.rotate(ang);
+    const sq = 11;
+    for (let i = 0; i < 2; i++) {
+      for (let j = 0; j < 2; j++) {
+        g.fillStyle = (i + j) % 2 ? '#111' : '#f4f4f2';
+        g.fillRect(i * sq - sq, j * sq - sq * 0.5, sq, sq);
+      }
+    }
+    g.restore();
+
+    for (const u of jumpsU) drawJumpMarker(g, previewAt(u), false, false);
+    for (const u of boostsU) drawBoostMarker(g, previewAt(u), false, false);
+    for (const hl of hills) drawHillMarker(g, previewAt(hl.u), hl.h, false, false);
+    if (tool !== 'draw' && hoverPx && !drawing) {
+      const near = nearestOnPreview(hoverPx);
+      if (near && near.d <= 24 && itemHit(hoverPx) < 0) {
+        const at = previewAt(near.u);
+        const isBad = !!placeProblem(tool, near.u);
+        if (tool === 'jump') drawJumpMarker(g, at, true, isBad);
+        else if (tool === 'boost') drawBoostMarker(g, at, true, isBad);
+        else drawHillMarker(g, at, HILL_HEIGHTS[hillSize], true, isBad);
+      }
+    }
+
+    // a little marker moving around the circuit
+    const t = (time / 4200) % 1;
+    const dot = previewPx[Math.floor(t * previewPx.length) % previewPx.length];
+    g.fillStyle = '#ff5a1f';
+    g.shadowColor = 'rgba(255,90,31,0.8)';
+    g.shadowBlur = 16;
+    g.beginPath();
+    g.arc(dot.x, dot.y, 5, 0, Math.PI * 2);
+    g.fill();
+    g.shadowBlur = 0;
+  }
+
+  if (drawing && draft.length > 1) {
+    g.lineJoin = 'round';
+    g.lineCap = 'round';
+    g.shadowColor = 'rgba(255,90,31,0.55)';
+    g.shadowBlur = 24;
+    g.strokeStyle = '#ff5a1f';
+    g.lineWidth = 8;
+    strokePath(g, draft, false);
+    g.stroke();
+    g.shadowBlur = 0;
+
+    const s = draft[0];
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.arc(s.x, s.y, 6, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = 'rgba(255,90,31,0.9)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(s.x, s.y, 12, 0, Math.PI * 2);
+    g.stroke();
+  }
+
+  if (!previewPx && !drawing) {
+    g.fillStyle = 'rgba(255,255,255,0.3)';
+    g.font = '600 11px Helvetica, Arial, sans-serif';
+    g.textAlign = 'center';
+    g.fillText('DRAW A CLOSED LOOP', W / 2, H / 2);
+  }
+}
+
+/* ── Path maths ──────────────────────────────────────────── */
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function perimeter(pts) {
+  let p = 0;
+  for (let i = 0; i < pts.length; i++) p += dist(pts[i], pts[(i + 1) % pts.length]);
+  return p;
+}
+
+function bounds(pts) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x);
+    maxY = Math.max(maxY, p.y);
+  }
+  return { minX, minY, maxX, maxY, w: maxX - minX, h: maxY - minY };
+}
+
+function simplify(points, tol) {
+  if (points.length < 3) return points.slice();
+  const a = points[0];
+  const b = points[points.length - 1];
+  let maxD = -1;
+  let idx = 0;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+
+  for (let i = 1; i < points.length - 1; i++) {
+    const p = points[i];
+    // a stroke that ends on its first point has no chord; measure from that point instead
+    const d = len < 1e-6
+      ? Math.hypot(p.x - a.x, p.y - a.y)
+      : Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / len;
+    if (d > maxD) { maxD = d; idx = i; }
+  }
+
+  if (maxD > tol) {
+    const left = simplify(points.slice(0, idx + 1), tol);
+    const right = simplify(points.slice(idx), tol);
+    return left.slice(0, -1).concat(right);
+  }
+  return [a, b];
+}
+
+function segmentsCross(p1, p2, p3, p4) {
+  const d = (p2.x - p1.x) * (p4.y - p3.y) - (p2.y - p1.y) * (p4.x - p3.x);
+  if (Math.abs(d) < 1e-9) return false;
+  const t = ((p3.x - p1.x) * (p4.y - p3.y) - (p3.y - p1.y) * (p4.x - p3.x)) / d;
+  const u = ((p3.x - p1.x) * (p2.y - p1.y) - (p3.y - p1.y) * (p2.x - p1.x)) / d;
+  return t > 0.001 && t < 0.999 && u > 0.001 && u < 0.999;
+}
+
+function selfCrosses(pts) {
+  const n = pts.length;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      if (segmentsCross(pts[i], pts[(i + 1) % n], pts[j], pts[(j + 1) % n])) return true;
+    }
+  }
+  return false;
+}
+
+function setTip(text, alert = false) {
+  tipEl.textContent = text;
+  tipEl.classList.toggle('is-alert', alert);
+}
+
+function validateLoop(pts) {
+  if (pts.length < 8) return 'Draw a longer loop.';
+  const per = perimeter(pts);
+  if (per < 320) return 'That loop is too small. Draw a bigger circuit.';
+  const bb = bounds(pts);
+  if (Math.min(bb.w, bb.h) < 80) return 'Make the circuit wider.';
+  if (selfCrosses(pts)) return 'The track crosses itself. Draw a clean loop.';
+  if (sectionsTooClose(pts)) return 'Two parts of the track run too close. Leave more space between them.';
+  return null;
+}
+
+function shapeToWorld(pxPoints) {
+  const per = perimeter(pxPoints);
+  const bb = bounds(pxPoints);
+  let scale = 1400 / per; // meters per pixel
+  const span = Math.max(bb.w, bb.h);
+  if (span * scale > 760) scale = 760 / span;
+  if (span * scale < 260) scale = 260 / span;
+
+  const cx = bb.minX + bb.w / 2;
+  const cy = bb.minY + bb.h / 2;
+  const pts = pxPoints.map((p) => new THREE.Vector3((p.x - cx) * scale, 0, (p.y - cy) * scale));
+  return { pts, scale, cx, cy };
+}
+
+// two parts of the lap closer than this (centre to centre) would have their walls cross
+const MIN_SECTION_GAP = 24;
+
+function sectionsTooClose(pxPoints) {
+  const { pts } = shapeToWorld(pxPoints);
+  const curve = new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0.5);
+  const step = 3;
+  const n = Math.max(60, Math.round(curve.getLength() / step));
+  const dense = curve.getSpacedPoints(n).slice(0, n);
+  const skip = Math.ceil(45 / step);
+  for (let i = 0; i < n; i++) {
+    for (let j = i + skip; j < n; j++) {
+      if (n - (j - i) < skip) continue;
+      if (dense[i].distanceToSquared(dense[j]) < MIN_SECTION_GAP * MIN_SECTION_GAP) return true;
+    }
+  }
+  return false;
+}
+
+function buildShape(pxPoints) {
+  const { pts, scale, cx, cy } = shapeToWorld(pxPoints);
+  worldPts = pts;
+
+  const curve = new THREE.CatmullRomCurve3(worldPts, true, 'catmullrom', 0.5);
+  const dense = curve.getSpacedPoints(300);
+  previewPx = dense.map((p) => ({ x: p.x / scale + cx, y: p.z / scale + cy }));
+
+  shapePx = pxPoints;
+  shapeMeta = { scale, cx, cy, lapLen: curve.getLength() };
+  jumpsU = [];
+  hills = [];
+  boostsU = [];
+  raceSource = null;
+  updateToolbar();
+  btnDrive.disabled = party.inParty() && !party.isHost();
+}
+
+function clearShape() {
+  shapePx = null;
+  shapeMeta = null;
+  worldPts = null;
+  previewPx = null;
+  draft = [];
+  jumpsU = [];
+  hills = [];
+  boostsU = [];
+  raceSource = null;
+  setTool('draw');
+  updateToolbar();
+  btnDrive.disabled = true;
+  setTip('Drag a loop on the map — or press Random track');
+}
+
+function finalizeDraft(byHand) {
+  if (draft.length < 8) {
+    setTip('Draw a longer loop.', true);
+    return;
+  }
+  // judge the closure on the raw stroke; simplifying can leave a long closing straight
+  const notClosed = byHand && dist(draft[0], draft[draft.length - 1]) > 110;
+  let pts = simplify(draft, 4);
+  // drop the end point when it repeats the start
+  if (pts.length > 4 && dist(pts[0], pts[pts.length - 1]) < 24) pts = pts.slice(0, -1);
+
+  const err = notClosed ? 'Close the loop near your start point.' : validateLoop(pts);
+  if (err) {
+    setTip(err, true);
+    previewPx = null;
+    btnDrive.disabled = true;
+    return;
+  }
+
+  buildShape(pts);
+  setTip('Circuit ready — press Drive');
+}
+
+function randomLoop() {
+  const cx = W / 2;
+  const cy = H / 2 + 10;
+  const radius = Math.min(W, H) * 0.25;
+  const phase = Math.random() * Math.PI * 2;
+  const n = 9 + Math.floor(Math.random() * 3);
+  const pts = [];
+
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const r = radius * (0.72 + 0.24 * Math.sin(a * 2 + phase) + 0.13 * Math.sin(a * 3 + phase * 1.7));
+    pts.push({
+      x: cx + Math.cos(a) * r * (1.24 + Math.random() * 0.18),
+      y: cy + Math.sin(a) * r * 0.8,
+    });
+  }
+
+  if (selfCrosses(pts) || perimeter(pts) < 320 || sectionsTooClose(pts)) {
+    randomLoop();
+    return;
+  }
+
+  buildShape(pts);
+  setTip('Random circuit ready — press Drive');
+}
+
+/* ── Board events ────────────────────────────────────────── */
+
+board.addEventListener('pointerdown', (e) => {
+  if (race.mode !== 'menu') return;
+  if (tool !== 'draw' && previewPx) {
+    placeOrRemove({ x: e.clientX, y: e.clientY });
+    return;
+  }
+  drawing = true;
+  jumpsU = [];
+  hills = [];
+  boostsU = [];
+  draft = [{ x: e.clientX, y: e.clientY }];
+  previewPx = null;
+  updateToolbar();
+  shapePx = null;
+  worldPts = null;
+  btnDrive.disabled = true;
+  board.setPointerCapture(e.pointerId);
+  setTip('Keep drawing. Close the loop near the start.', false);
+});
+
+board.addEventListener('pointermove', (e) => {
+  const p = { x: e.clientX, y: e.clientY };
+  hoverPx = p;
+  if (!drawing) return;
+  const last = draft[draft.length - 1];
+  if (dist(p, last) > 3) draft.push(p);
+});
+
+const endDraw = (e) => {
+  if (!drawing) return;
+  drawing = false;
+  try { board.releasePointerCapture(e.pointerId); } catch { /* noop */ }
+  finalizeDraft(true);
+};
+board.addEventListener('pointerup', endDraw);
+board.addEventListener('pointercancel', endDraw);
+board.addEventListener('pointerleave', () => { hoverPx = null; });
+
+/* ── Placement tools: jumps, hills and boost pads ────────── */
+
+const TOOL_TIPS = {
+  draw: 'Circuit ready — press Drive',
+  jump: 'Click on the track to place a jump',
+  hill: 'Click on the track where the road should climb',
+  boost: 'Click on the track to lay a boost pad',
+};
+
+function setTool(name) {
+  tool = ['jump', 'hill', 'boost'].includes(name) && previewPx ? name : 'draw';
+  toolbarEl.querySelectorAll('.tool').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === tool));
+  hillSizeSeg.classList.toggle('is-dim', tool !== 'hill');
+  if (race.mode === 'menu' && previewPx) setTip(TOOL_TIPS[tool]);
+  updateToolbar();
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+function updateToolbar() {
+  toolbarEl.classList.toggle('is-open', !!previewPx && !drawing);
+  if (!previewPx && tool !== 'draw') setTool('draw');
+  const parts = [];
+  if (jumpsU.length) parts.push(plural(jumpsU.length, 'jump'));
+  if (hills.length) parts.push(plural(hills.length, 'hill'));
+  if (boostsU.length) parts.push(plural(boostsU.length, 'boost'));
+  itemCountEl.textContent = parts.length ? parts.join(' · ') : 'Nothing placed';
+  const list = toolList(tool);
+  btnClearItems.textContent = tool === 'draw' ? 'Remove all' : `Remove all ${tool === 'boost' ? 'boost pads' : `${tool}s`}`;
+  btnClearItems.disabled = tool === 'draw' ? !parts.length : !list.length;
+  btnPost.disabled = !worldPts || !previewPx;
+  refreshProfile();
+}
+
+function toolList(name) {
+  if (name === 'jump') return jumpsU;
+  if (name === 'hill') return hills;
+  if (name === 'boost') return boostsU;
+  return [];
+}
+
+const itemU = (item) => (typeof item === 'number' ? item : item.u);
+
+/* Point and direction on the board preview at lap fraction u. */
+function previewAt(u) {
+  const n = previewPx.length - 1;
+  const f = (((u % 1) + 1) % 1) * n;
+  const i = Math.min(n - 1, Math.floor(f));
+  const k = f - i;
+  const a = previewPx[i];
+  const b = previewPx[i + 1];
+  return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, ang: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+
+/* Closest point of the board preview to p, with its lap fraction. */
+function nearestOnPreview(p) {
+  const n = previewPx.length - 1;
+  let best = null;
+  for (let i = 0; i < n; i++) {
+    const a = previewPx[i];
+    const b = previewPx[i + 1];
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const len2 = abx * abx + aby * aby || 1e-6;
+    const t = clamp(((p.x - a.x) * abx + (p.y - a.y) * aby) / len2, 0, 1);
+    const x = a.x + abx * t;
+    const y = a.y + aby * t;
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (!best || d < best.d) best = { d, u: (i + t) / n, x, y };
+  }
+  return best;
+}
+
+/* Index of the current tool's item under p, or -1. */
+const itemHit = (p) => toolList(tool).findIndex((item) => dist(p, previewAt(itemU(item))) < 16);
+
+const lapGap = (a, b, lap) => {
+  const du = Math.abs(a - b);
+  return Math.min(du, 1 - du) * lap;
+};
+
+/* Why an item of this kind cannot go at lap fraction u, or null if it can. */
+function placeProblem(kind, u) {
+  const lap = shapeMeta ? shapeMeta.lapLen : 1400;
+  const s = u * lap;
+  if (kind === 'jump') {
+    if (s < JUMP_START_CLEAR || s > lap - 30) return 'Too close to the start line';
+    if (jumpsU.length >= MAX_JUMPS) return `Max ${MAX_JUMPS} jumps`;
+    if (jumpsU.some((o) => lapGap(o, u, lap) < JUMP_GAP)) return 'Too close to another jump';
+    if (boostsU.some((o) => lapGap(o, u, lap) < (JUMP_LENGTH + BOOST_LENGTH) / 2 + 4)) return 'Too close to a boost pad';
+    return null;
+  }
+  if (kind === 'hill') {
+    if (hills.length >= MAX_HILLS) return `Max ${MAX_HILLS} hills`;
+    if (hills.some((o) => lapGap(o.u, u, lap) < HILL_GAP)) return 'Too close to another hill';
+    return null;
+  }
+  if (kind === 'boost') {
+    if (s < 30 || s > lap - 14) return 'Too close to the start line';
+    if (boostsU.length >= MAX_BOOSTS) return `Max ${MAX_BOOSTS} boost pads`;
+    if (boostsU.some((o) => lapGap(o, u, lap) < BOOST_GAP)) return 'Too close to another boost pad';
+    if (jumpsU.some((o) => lapGap(o, u, lap) < (JUMP_LENGTH + BOOST_LENGTH) / 2 + 4)) return 'Too close to a jump';
+    return null;
+  }
+  return 'Pick a tool';
+}
+
+function placeOrRemove(p) {
+  const list = toolList(tool);
+  const hit = itemHit(p);
+  const noun = tool === 'boost' ? 'Boost pad' : tool === 'hill' ? 'Hill' : 'Jump';
+  if (hit >= 0) {
+    list.splice(hit, 1);
+    raceSource = null;
+    setTip(`${noun} removed`);
+    audio.ui('remove');
+    updateToolbar();
+    return;
+  }
+  const near = nearestOnPreview(p);
+  if (!near || near.d > 24) {
+    setTip(TOOL_TIPS[tool], true);
+    return;
+  }
+  const problem = placeProblem(tool, near.u);
+  if (problem) {
+    setTip(problem, true);
+    audio.ui('error');
+    return;
+  }
+  if (tool === 'hill') list.push({ u: near.u, h: HILL_HEIGHTS[hillSize] });
+  else list.push(near.u);
+  raceSource = null;
+  list.sort((a, b) => itemU(a) - itemU(b));
+  setTip(`${noun} placed — press Drive, or add more`);
+  audio.ui('place');
+  updateToolbar();
+}
+
+function drawJumpMarker(g, at, ghost, bad) {
+  g.save();
+  g.translate(at.x, at.y);
+  g.rotate(at.ang);
+  g.globalAlpha = ghost ? 0.55 : 1;
+  // ramp plate across the road
+  g.fillStyle = bad ? '#7a2a22' : '#ff5a1f';
+  g.shadowColor = bad ? 'rgba(255,60,40,0.5)' : 'rgba(255,90,31,0.75)';
+  g.shadowBlur = ghost ? 0 : 14;
+  g.beginPath();
+  g.roundRect(-9, -15, 18, 30, 4);
+  g.fill();
+  g.shadowBlur = 0;
+  // hazard lip on the far edge
+  g.fillStyle = '#f2c230';
+  g.fillRect(5, -15, 4, 30);
+  // chevron pointing the way the cars drive
+  g.strokeStyle = '#15181b';
+  g.lineWidth = 3;
+  g.lineJoin = 'miter';
+  g.beginPath();
+  g.moveTo(-5, -7);
+  g.lineTo(1, 0);
+  g.lineTo(-5, 7);
+  g.stroke();
+  g.restore();
+}
+
+function drawBoostMarker(g, at, ghost, bad) {
+  g.save();
+  g.translate(at.x, at.y);
+  g.rotate(at.ang);
+  g.globalAlpha = ghost ? 0.55 : 1;
+  g.fillStyle = bad ? '#2a3a40' : '#0b3a44';
+  g.shadowColor = bad ? 'rgba(255,60,40,0.5)' : 'rgba(94,240,255,0.85)';
+  g.shadowBlur = ghost ? 0 : 14;
+  g.beginPath();
+  g.roundRect(-11, -8, 22, 16, 4);
+  g.fill();
+  g.shadowBlur = 0;
+  g.strokeStyle = bad ? '#c25a4a' : '#5ef0ff';
+  g.lineWidth = 2.4;
+  g.lineJoin = 'miter';
+  for (const x of [-5, 2]) {
+    g.beginPath();
+    g.moveTo(x - 2, -5);
+    g.lineTo(x + 3, 0);
+    g.lineTo(x - 2, 5);
+    g.stroke();
+  }
+  g.restore();
+}
+
+function drawHillMarker(g, at, h, ghost, bad) {
+  g.save();
+  g.translate(at.x, at.y);
+  g.globalAlpha = ghost ? 0.6 : 1;
+  const size = 9 + h * 0.55;
+  // a little peak standing on the road, height label above
+  g.fillStyle = bad ? '#7a2a22' : '#b9935a';
+  g.shadowColor = 'rgba(0,0,0,0.55)';
+  g.shadowBlur = ghost ? 0 : 8;
+  g.beginPath();
+  g.moveTo(-size, 4);
+  g.lineTo(-size * 0.15, -size * 0.95);
+  g.lineTo(size * 0.25, -size * 0.45);
+  g.lineTo(size * 0.48, -size * 0.7);
+  g.lineTo(size, 4);
+  g.closePath();
+  g.fill();
+  g.shadowBlur = 0;
+  g.fillStyle = '#f4f2ec';
+  g.beginPath();
+  g.moveTo(-size * 0.42, -size * 0.45);
+  g.lineTo(-size * 0.15, -size * 0.95);
+  g.lineTo(size * 0.12, -size * 0.52);
+  g.closePath();
+  g.fill();
+  g.font = '700 10px Helvetica, Arial, sans-serif';
+  g.textAlign = 'center';
+  g.fillStyle = bad ? '#ff8f80' : '#ffe2b0';
+  g.fillText(`+${h}m`, 0, -size - 4);
+  g.restore();
+}
+
+/* ── Elevation profile (toolbar) and board height tint ────── */
+
+let previewElev = null;
+let elevRange = { min: 0, max: 1 };
+
+function refreshProfile() {
+  if (!previewPx || !shapeMeta) {
+    previewElev = null;
+    return;
+  }
+  const n = previewPx.length;
+  previewElev = new Float32Array(n);
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const y = elevationAtLap(i / (n - 1), hills, shapeMeta.lapLen);
+    previewElev[i] = y;
+    if (y < min) min = y;
+    if (y > max) max = y;
+  }
+  elevRange = { min, max };
+  drawProfile();
+  profileHint.textContent = hills.length
+    ? `Climbs ${Math.round(max - min)} m · highest point +${Math.round(max)} m. Dashes split the 3 sectors.`
+    : 'Gentle rolling road. Add hills to climb. Dashes split the 3 sectors.';
+}
+
+function drawProfile() {
+  const w = profileCanvas.clientWidth || 196;
+  const h = 64;
+  if (profileCanvas.width !== Math.round(w * 2)) {
+    profileCanvas.width = Math.round(w * 2);
+    profileCanvas.height = h * 2;
+  }
+  const g = profileCtx;
+  g.setTransform(2, 0, 0, 2, 0, 0);
+  g.clearRect(0, 0, w, h);
+  if (!previewElev) return;
+  const top = 8;
+  const bottom = h - 6;
+  const yMax = Math.max(20, elevRange.max + 2);
+  const yAt = (y) => bottom - (y / yMax) * (bottom - top);
+  const n = previewElev.length;
+
+  // sector splits
+  g.strokeStyle = 'rgba(255,255,255,0.18)';
+  g.setLineDash([3, 3]);
+  g.lineWidth = 1;
+  for (const f of [1 / 3, 2 / 3]) {
+    g.beginPath();
+    g.moveTo(f * w + 0.5, top - 4);
+    g.lineTo(f * w + 0.5, bottom);
+    g.stroke();
+  }
+  g.setLineDash([]);
+
+  const grad = g.createLinearGradient(0, top, 0, bottom);
+  grad.addColorStop(0, 'rgba(255,176,102,0.55)');
+  grad.addColorStop(1, 'rgba(255,90,31,0.05)');
+  g.beginPath();
+  g.moveTo(0, bottom);
+  for (let i = 0; i < n; i++) g.lineTo((i / (n - 1)) * w, yAt(previewElev[i]));
+  g.lineTo(w, bottom);
+  g.closePath();
+  g.fillStyle = grad;
+  g.fill();
+  g.beginPath();
+  for (let i = 0; i < n; i++) {
+    const x = (i / (n - 1)) * w;
+    const y = yAt(previewElev[i]);
+    if (i) g.lineTo(x, y);
+    else g.moveTo(x, y);
+  }
+  g.strokeStyle = '#ffb066';
+  g.lineWidth = 1.5;
+  g.stroke();
+
+  // item ticks along the bottom
+  const tick = (u, color) => {
+    g.fillStyle = color;
+    g.fillRect(u * w - 1.5, bottom + 1, 3, 4);
+  };
+  jumpsU.forEach((u) => tick(u, '#f2c230'));
+  boostsU.forEach((u) => tick(u, '#5ef0ff'));
+  hills.forEach((hl) => tick(hl.u, '#e9d3a8'));
+}
+
+function drawElevationTint(g) {
+  if (!previewElev || !hills.length) return;
+  const span = elevRange.max - elevRange.min || 1;
+  g.lineWidth = 15;
+  g.lineCap = 'butt';
+  for (let i = 0; i < previewPx.length - 1; i++) {
+    const k = (previewElev[i] - elevRange.min) / span;
+    if (k < 0.05) continue;
+    g.strokeStyle = `rgba(255, 176, 102, ${(k * 0.45).toFixed(3)})`;
+    g.beginPath();
+    g.moveTo(previewPx[i].x, previewPx[i].y);
+    g.lineTo(previewPx[i + 1].x, previewPx[i + 1].y);
+    g.stroke();
+  }
+  g.lineCap = 'round';
+}
+
+toolbarEl.querySelectorAll('.tool').forEach((btn) => {
+  btn.addEventListener('click', () => setTool(btn.dataset.tool));
+});
+hillSizeSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    hillSize = HILL_HEIGHTS[btn.dataset.hill] ? btn.dataset.hill : 'medium';
+    hillSizeSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('is-active', b === btn));
+    setTool('hill');
+  });
+});
+btnClearItems.addEventListener('click', () => {
+  if (tool === 'jump' || tool === 'draw') jumpsU = [];
+  if (tool === 'hill' || tool === 'draw') hills = [];
+  if (tool === 'boost' || tool === 'draw') boostsU = [];
+  raceSource = null;
+  setTip(TOOL_TIPS[tool]);
+  audio.ui('remove');
+  updateToolbar();
+});
+
+btnRandom.addEventListener('click', () => {
+  draft = [];
+  randomLoop();
+});
+
+btnClear.addEventListener('click', () => {
+  clearShape();
+  setTip('Board cleared. Draw a new loop.');
+});
+
+function syncBoardPaint() {
+  document.querySelectorAll('#paints .swatch').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.color.toLowerCase() === paint.toLowerCase());
+  });
+}
+
+document.querySelectorAll('#paints .swatch').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    paint = btn.dataset.color;
+    carConfig = { ...carConfig, paint };
+    saveCarConfig(carConfig);
+    syncBoardPaint();
+    party.setPaint(paint);
+  });
+});
+
+/* ── Minimap ─────────────────────────────────────────────── */
+
+const MAP_SIZE = 260;
+
+function buildMinimap() {
+  const samples = race.track.samples;
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (const s of samples) {
+    minX = Math.min(minX, s.p.x);
+    maxX = Math.max(maxX, s.p.x);
+    minZ = Math.min(minZ, s.p.z);
+    maxZ = Math.max(maxZ, s.p.z);
+  }
+  const pad = 30;
+  const scale = Math.min(
+    (MAP_SIZE - pad * 2) / (maxX - minX || 1),
+    (MAP_SIZE - pad * 2) / (maxZ - minZ || 1),
+  );
+  const ox = (MAP_SIZE - (maxX - minX) * scale) / 2;
+  const oy = (MAP_SIZE - (maxZ - minZ) * scale) / 2;
+
+  race.map = {
+    minX, minZ, scale, ox, oy,
+    pts: samples.filter((_, i) => i % 3 === 0).map((s) => ({
+      x: (s.p.x - minX) * scale + ox,
+      y: (s.p.z - minZ) * scale + oy,
+    })),
+    jumps: race.track.jumps.map((j) => {
+      const f = race.track.frameAtS(j.s0 + JUMP_LENGTH / 2);
+      return { x: (f.p.x - minX) * scale + ox, y: (f.p.z - minZ) * scale + oy };
+    }),
+    boosts: race.track.boosts.map((b) => {
+      const f = race.track.frameAtS(b.s0 + BOOST_LENGTH / 2);
+      return { x: (f.p.x - minX) * scale + ox, y: (f.p.z - minZ) * scale + oy };
+    }),
+  };
+  // the same outline split into the three sectors, each overlapping the next by a point
+  const n = samples.length;
+  race.map.sectorPts = [0, 1, 2].map((k) => {
+    const out = [];
+    const i0 = Math.floor((k * n) / 3);
+    const i1 = Math.floor(((k + 1) * n) / 3);
+    for (let i = i0; i <= i1; i += 3) {
+      const sp = samples[i % n].p;
+      out.push({ x: (sp.x - minX) * scale + ox, y: (sp.z - minZ) * scale + oy });
+    }
+    const end = samples[i1 % n].p;
+    out.push({ x: (end.x - minX) * scale + ox, y: (end.z - minZ) * scale + oy });
+    return out;
+  });
+}
+
+function drawMinimap() {
+  const m = race.map;
+  if (!m) return;
+  const g = mapCtx;
+  g.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
+
+  g.lineJoin = 'round';
+  g.lineCap = 'round';
+  g.strokeStyle = 'rgba(0,0,0,0.5)';
+  g.lineWidth = 8;
+  strokePath(g, m.pts);
+  g.stroke();
+
+  // each sector takes the colour of its time this lap; the live one stays white
+  m.sectorPts.forEach((pts, k) => {
+    const c = race.curColors[k];
+    g.strokeStyle = c ? SECTOR_COLORS[c] : (k === race.sector ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.5)');
+    g.lineWidth = c ? 3.6 : 3;
+    strokePath(g, pts, false);
+    g.stroke();
+  });
+
+  // jump ramps and boost pads
+  g.fillStyle = '#f2c230';
+  for (const j of m.jumps) g.fillRect(j.x - 2.5, j.y - 2.5, 5, 5);
+  g.fillStyle = '#5ef0ff';
+  for (const b of m.boosts) {
+    g.beginPath();
+    g.arc(b.x, b.y, 2.6, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const first = race.track.samples[0];
+  const sx = (first.p.x - m.minX) * m.scale + m.ox;
+  const sy = (first.p.z - m.minZ) * m.scale + m.oy;
+  g.fillStyle = '#ff5a1f';
+  g.fillRect(sx - 3, sy - 3, 6, 6);
+
+  const phys = race.phys;
+  if (!phys) return;
+  const px = (phys.pos.x - m.minX) * m.scale + m.ox;
+  const py = (phys.pos.z - m.minZ) * m.scale + m.oy;
+
+  g.save();
+  g.translate(px, py);
+  g.rotate(Math.PI - phys.yaw);
+  g.fillStyle = '#ff5a1f';
+  g.shadowColor = 'rgba(255,90,31,0.9)';
+  g.shadowBlur = 12;
+  g.beginPath();
+  g.moveTo(0, -7);
+  g.lineTo(5, 6);
+  g.lineTo(-5, 6);
+  g.closePath();
+  g.fill();
+  g.restore();
+  g.shadowBlur = 0;
+
+  // rival dots
+  if (race.rivals) {
+    for (const rv of race.rivals.rivals) {
+      const p = rv.car.group.position;
+      const rx = (p.x - m.minX) * m.scale + m.ox;
+      const ry = (p.z - m.minZ) * m.scale + m.oy;
+      g.beginPath();
+      g.arc(rx, ry, 3.4, 0, Math.PI * 2);
+      g.fillStyle = '#f2f3f5';
+      g.fill();
+      g.lineWidth = 1.2;
+      g.strokeStyle = 'rgba(10,12,14,0.8)';
+      g.stroke();
+    }
+  }
+
+  // co-op party cars
+  for (const rc of remoteCars.values()) {
+    const p = rc.car.group.position;
+    if (!rc.car.group.visible) continue;
+    const rx = (p.x - m.minX) * m.scale + m.ox;
+    const ry = (p.z - m.minZ) * m.scale + m.oy;
+    g.beginPath();
+    g.arc(rx, ry, 3.8, 0, Math.PI * 2);
+    g.fillStyle = rc.paint;
+    g.fill();
+    g.lineWidth = 1.4;
+    g.strokeStyle = 'rgba(255,255,255,0.85)';
+    g.stroke();
+  }
+}
+
+/* ── Gauge ───────────────────────────────────────────────── */
+
+function drawGauge(frac, kmh) {
+  const g = gaugeCtx;
+  const S = 300;
+  const cx = S / 2;
+  const cy = S / 2;
+  const r = 112;
+  const a0 = Math.PI * 0.75;
+  const sweep = Math.PI * 1.5;
+
+  g.clearRect(0, 0, S, S);
+
+  g.beginPath();
+  g.arc(cx, cy, r - 12, 0, Math.PI * 2);
+  g.fillStyle = 'rgba(8, 10, 13, 0.5)';
+  g.fill();
+  g.lineWidth = 1;
+  g.strokeStyle = 'rgba(255,255,255,0.12)';
+  g.stroke();
+
+  // redline
+  g.beginPath();
+  g.arc(cx, cy, r, a0 + sweep * 0.84, a0 + sweep);
+  g.strokeStyle = 'rgba(255, 90, 31, 0.55)';
+  g.lineWidth = 3;
+  g.stroke();
+
+  // ticks
+  for (let i = 0; i <= 24; i++) {
+    const a = a0 + sweep * (i / 24);
+    const major = i % 4 === 0;
+    const inner = r - (major ? 20 : 12);
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a) * (r - 4), cy + Math.sin(a) * (r - 4));
+    g.lineTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+    g.strokeStyle = major ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.26)';
+    g.lineWidth = major ? 2 : 1;
+    g.stroke();
+  }
+
+  const a = a0 + sweep * clamp(frac, 0, 1);
+  g.beginPath();
+  g.arc(cx, cy, r, a0, a);
+  const grad = g.createLinearGradient(0, S, S, 0);
+  grad.addColorStop(0, '#ffb066');
+  grad.addColorStop(1, '#ff5a1f');
+  g.strokeStyle = grad;
+  g.lineWidth = 7;
+  g.lineCap = 'round';
+  g.shadowColor = 'rgba(255,90,31,0.65)';
+  g.shadowBlur = 16;
+  g.stroke();
+  g.shadowBlur = 0;
+
+  g.beginPath();
+  g.moveTo(cx + Math.cos(a) * (r - 24), cy + Math.sin(a) * (r - 24));
+  g.lineTo(cx + Math.cos(a) * (r + 2), cy + Math.sin(a) * (r + 2));
+  g.strokeStyle = '#fff';
+  g.lineWidth = 3;
+  g.stroke();
+}
+
+/* ── HUD helpers ─────────────────────────────────────────── */
+
+const fmt = (t) => {
+  if (!Number.isFinite(t)) return '--:--.---';
+  // work in whole milliseconds so 26.912 never prints as 26.911
+  const total = Math.round(t * 1000);
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const ms = total % 1000;
+  return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+};
+
+function showToast(text, small = false, ms = 900) {
+  toastEl.textContent = text;
+  toastEl.classList.toggle('small', small);
+  toastEl.classList.add('show');
+  clearTimeout(race.toastTimer);
+  race.toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+}
+
+function setupWorld() {
+  teardown();
+  const halfWidth = 6.4;
+  const track = createTrack(worldPts, halfWidth, { jumps: jumpsU, hills, boosts: boostsU, scenery });
+  stage.scene.add(track.group);
+  track.setEnvironment(environment);
+
+  const car = createCar(paint, carConfig);
+  car.setFirstPerson(cameraMode === 'first');
+  stage.scene.add(car.group);
+  const night = isNightEnv(environment);
+  car.setNight(night);
+
+  const phys = new CarPhysics(track, bodySpec(carConfig.body));
+  // co-op parties use a small grid so drivers never start on top of each other
+  const partyInfo = party.getPartyInfo();
+  if (partyInfo) {
+    const slot = Math.max(0, partyInfo.members.findIndex((m) => m.id === partyInfo.selfId));
+    const grid = [[-1.9, 0], [1.9, 0], [-1.9, -6], [1.9, -6], [-3.3, 0], [3.3, 0]];
+    const [gridLat, gridS] = grid[slot % grid.length];
+    if (slot > 0) phys.reset(gridS, gridLat);
+  }
+  car.group.position.copy(phys.pos);
+
+  // rivals get a random mix of garage bodies
+  const rivalCar = (hex) => createCar(hex, { body: CAR_BODIES[Math.floor(Math.random() * CAR_BODIES.length)].id });
+  const rivals = new RivalField(track, rivalCar, paint, aiEnabled ? 4 : 0, difficulty);
+  stage.scene.add(rivals.group);
+  rivals.rivals.forEach((r) => r.car.setNight(night));
+
+  race.track = track;
+  race.car = car;
+  race.phys = phys;
+  race.rivals = rivals;
+  race.progress = 0;
+  race.distance = 0;
+  race.lastS = phys.info.s;
+  race.lap = 1;
+  race.lapClock = 0;
+  race.best = Infinity;
+  race.lapTimes = [];
+  race.total = 0;
+  race.stage = -1;
+  race.trackKey = trackKey();
+  race.bestSectors = loadBestSectors(race.trackKey);
+  resetSectors();
+  race.lapSectors = [];
+  race.lapColors = [];
+  race.topSpeed = 0;
+  race.gear = 0;
+
+  buildMinimap();
+
+  const fwdX = Math.sin(phys.yaw);
+  const fwdZ = Math.cos(phys.yaw);
+  stage.camera.position.set(phys.pos.x - fwdX * 10, phys.pos.y + 3.6, phys.pos.z - fwdZ * 10);
+  chasePos.copy(stage.camera.position);
+  stage.camera.fov = 62;
+  stage.camera.updateProjectionMatrix();
+
+  lapNoEl.textContent = '1';
+  lapTimeEl.textContent = '0:00.000';
+  bestTimeEl.textContent = '--:--.---';
+  lastTimeEl.textContent = '--:--.---';
+  speedEl.textContent = '0';
+  gearEl.textContent = 'N';
+  posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : '—';
+
+  stage.setSunTarget(phys.pos);
+}
+
+function teardown() {
+  clearRemoteCars();
+  audio.stopRace();
+  audio.updateRivals([]);
+  if (race.track) {
+    stage.scene.remove(race.track.group);
+    race.track.dispose();
+  }
+  if (race.car) {
+    stage.scene.remove(race.car.group);
+    race.car.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => m.dispose());
+      }
+    });
+  }
+  if (race.rivals) {
+    stage.scene.remove(race.rivals.group);
+    race.rivals.dispose();
+  }
+  race.track = null;
+  race.car = null;
+  race.phys = null;
+  race.rivals = null;
+}
+
+function setLapHud() {
+  lapNoEl.textContent = String(Math.min(race.lap, TOTAL_LAPS));
+  lapTimeEl.textContent = fmt(race.lapClock);
+  bestTimeEl.textContent = fmt(race.best);
+  lastTimeEl.textContent = fmt(race.lapTimes[race.lapTimes.length - 1] ?? Infinity);
+}
+
+/* ── Sectors ─────────────────────────────────────────────── */
+
+const SECTOR_COLORS = { purple: '#b45cff', green: '#2fd46b', yellow: '#f2c230', ref: '#e9e6df' };
+const SAME_PACE = 0.1; // seconds either side of the best that still counts as on pace
+
+function hashText(text) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/* Personal bests are kept per circuit: a community track by its id, a drawn one by its shape. */
+function trackKey() {
+  if (raceSource) return `c:${raceSource.id}`;
+  const shape = worldPts.map((p) => `${p.x.toFixed(1)},${p.z.toFixed(1)}`).join(';');
+  const items = JSON.stringify([jumpsU, hills, boostsU].map((l) => l.map((i) => (typeof i === 'number' ? i.toFixed(4) : `${i.u.toFixed(4)}:${i.h}`))));
+  return `t:${hashText(shape + items)}`;
+}
+
+function loadBestSectors(key) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`tf-sectors:${key}`) || 'null');
+    if (Array.isArray(raw) && raw.length === 3) return raw.map((t) => (Number.isFinite(t) ? t : Infinity));
+  } catch { /* noop */ }
+  return [Infinity, Infinity, Infinity];
+}
+
+function saveBestSectors() {
+  try {
+    localStorage.setItem(`tf-sectors:${race.trackKey}`, JSON.stringify(race.bestSectors.map((t) => (Number.isFinite(t) ? t : null))));
+  } catch { /* noop */ }
+}
+
+function resetSectors() {
+  race.sector = 0;
+  race.sectorStart = 0;
+  race.curSectors = [null, null, null];
+  race.curColors = [null, null, null];
+  setSectorHud();
+}
+
+function setSectorHud() {
+  sectorEls.forEach((el, i) => {
+    const t = race.curSectors[i];
+    const c = race.curColors[i];
+    el.className = `sector${c ? ` is-${c}` : ''}${!c && i === race.sector && race.mode === 'race' ? ' is-live' : ''}`;
+    el.querySelector('b').textContent = t == null ? '--.---' : t.toFixed(3);
+  });
+}
+
+function sectorColor(i, t) {
+  const prev = race.bestSectors[i];
+  if (!Number.isFinite(prev)) return 'ref';
+  const d = t - prev;
+  if (d < -SAME_PACE) return 'purple';
+  if (d > SAME_PACE) return 'yellow';
+  return 'green';
+}
+
+let sectorFlashTimer = 0;
+
+function completeSector() {
+  const i = race.sector;
+  const t = race.lapClock - race.sectorStart;
+  const prev = race.bestSectors[i];
+  const color = sectorColor(i, t);
+  race.curSectors[i] = t;
+  race.curColors[i] = color;
+  if (t < prev) {
+    race.bestSectors[i] = t;
+    saveBestSectors();
+  }
+
+  const delta = Number.isFinite(prev) ? t - prev : null;
+  const label = { purple: 'FASTER', green: 'ON PACE', yellow: 'SLOWER', ref: 'FIRST TIME' }[color];
+  sectorFlashEl.innerHTML = `<span>S${i + 1}</span><b>${t.toFixed(3)}</b>`
+    + `<em>${delta == null ? label : `${delta <= 0 ? '−' : '+'}${Math.abs(delta).toFixed(3)} · ${label}`}</em>`;
+  sectorFlashEl.className = `sector-flash show is-${color}`;
+  clearTimeout(sectorFlashTimer);
+  sectorFlashTimer = setTimeout(() => sectorFlashEl.classList.remove('show'), 2200);
+  audio.sector(color === 'ref' ? 'green' : color);
+
+  race.sectorStart = race.lapClock;
+  race.sector = i + 1;
+  setSectorHud();
+}
+
+function finishLap() {
+  const t = race.lapClock;
+  race.lapTimes.push(t);
+  race.lapSectors.push(race.curSectors.slice());
+  race.lapColors = race.lapColors || [];
+  race.lapColors.push(race.curColors.slice());
+  race.lapClock = 0;
+  const lapBest = t < race.best;
+
+  if (t < race.best) {
+    race.best = t;
+    bestTimeEl.textContent = fmt(t);
+  }
+  lastTimeEl.textContent = fmt(t);
+
+  if (race.lapTimes.length >= TOTAL_LAPS) {
+    finishRace();
+    return;
+  }
+
+  race.lap += 1;
+  lapNoEl.textContent = String(race.lap);
+  resetSectors();
+  showToast(race.lap === TOTAL_LAPS ? 'FINAL LAP' : `LAP ${race.lap}`, true, 1200);
+  audio.lap(race.lap === TOTAL_LAPS ? 'final' : (lapBest && race.lapTimes.length > 1 ? 'best' : 'lap'));
+  audio.crowdCheer(0.5);
+}
+
+function finishRace() {
+  race.mode = 'done';
+  race.total = race.lapTimes.reduce((a, b) => a + b, 0);
+  $('resTotal').textContent = fmt(race.total);
+  const hasRivals = !!race.rivals && race.rivals.rivals.length > 0;
+  const place = hasRivals ? race.rivals.playerPosition(race.progress) : 1;
+  const fieldSize = hasRivals ? race.rivals.rivals.length + 1 : 1;
+  $('resPlace').textContent = hasRivals
+    ? `POSITION ${place} / ${fieldSize}`
+    : (party.inParty() ? 'PARTY RACE' : 'SOLO RUN');
+  const list = $('resLaps');
+  list.innerHTML = '';
+  race.lapTimes.forEach((t, i) => {
+    const li = document.createElement('li');
+    if (t === race.best) li.className = 'best';
+    const chips = (race.lapSectors[i] || []).map((st, k) => {
+      const c = race.lapColors?.[i]?.[k] || 'ref';
+      return `<i class="chip is-${c}">${st == null ? '--' : st.toFixed(2)}</i>`;
+    }).join('');
+    li.innerHTML = `<span>LAP ${i + 1}</span><em class="chips">${chips}</em><b>${fmt(t)}</b>`;
+    list.appendChild(li);
+  });
+  resultsEl.hidden = false;
+  showToast('FINISH', false, 1600);
+  audio.finish();
+  audio.crowdCheer(1);
+  submitCommunityRun();
+}
+
+async function submitCommunityRun() {
+  resCommunityEl.hidden = true;
+  if (!raceSource) return;
+  const source = raceSource;
+  const bestIdx = race.lapTimes.indexOf(race.best);
+  const run = {
+    driver: driverName(),
+    best: race.best,
+    total: race.total,
+    sectors: race.lapSectors[bestIdx]?.every((t) => t != null) ? race.lapSectors[bestIdx] : null,
+    car: carConfig.body,
+    topSpeed: race.topSpeed * 3.6,
+  };
+  resCommunityEl.hidden = false;
+  resCommunityEl.className = 'res-community';
+  resCommunityEl.textContent = `Sending your time to “${source.name}”…`;
+  try {
+    const res = await community.submitRun(source.id, run);
+    resCommunityEl.classList.add('is-ok');
+    resCommunityEl.textContent = `“${source.name}” leaderboard: #${res.rank} of ${res.of}`
+      + (res.personalBest ? ' · new personal best' : '');
+  } catch (err) {
+    resCommunityEl.classList.add('is-bad');
+    resCommunityEl.textContent = `Could not send your time: ${err.message}`;
+  }
+}
+
+function driverName() {
+  return party.session?.name || savedDriverName() || 'Driver';
+}
+
+/* ── Input ───────────────────────────────────────────────── */
+
+const keys = new Set();
+
+window.addEventListener('keydown', (e) => {
+  audio.unlock();
+  const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+  if (typing) {
+    if (e.code === 'Escape') handleEscape();
+    return;
+  }
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+    e.preventDefault();
+  }
+  keys.add(e.code);
+
+  if (e.code === 'KeyR' && (race.mode === 'race' || race.mode === 'countdown' || race.mode === 'done')) {
+    restartRace();
+  }
+  if ((e.code === 'Digit1' || e.code === 'Numpad1') && race.track
+    && ['countdown', 'race', 'done', 'paused'].includes(race.mode)) {
+    toggleCamera();
+  }
+  if (e.code === 'Escape') handleEscape();
+});
+
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+window.addEventListener('pointerdown', () => audio.unlock(), true);
+window.addEventListener('touchstart', () => audio.unlock(), { capture: true, passive: true });
+
+function readInput() {
+  return {
+    throttle: keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0,
+    brake: keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0,
+    // positive steer turns the car toward +X, which is screen-left from the chase camera
+    steer: (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0)
+      - (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0),
+    handbrake: keys.has('Space'),
+  };
+}
+
+/* ── Race control ────────────────────────────────────────── */
+
+function startRace(fromParty = false) {
+  if (!worldPts) return;
+  if (!fromParty && party.inParty() && !party.isHost()) {
+    showToast('THE HOST STARTS THE PARTY RACE', true, 1500);
+    return;
+  }
+  setupWorld();
+  race.mode = 'countdown';
+  race.countdown = 3.6;
+  race.stage = -1;
+  race.lapClock = 0;
+  hud.hidden = false;
+  resultsEl.hidden = true;
+  menuEl.hidden = true;
+  homeEl.hidden = true;
+  settingsEl.hidden = true;
+  partyPanel.hidden = true;
+  homeMenuEl.hidden = false;
+  if (garage.isOpen) garage.close(false);
+  if (communityPanel.isOpen) communityPanel.close(false);
+  communityPanel.closePost();
+  showToast('3', false, 900);
+  startRaceAudio();
+
+  if (!fromParty && party.isHost()) {
+    party.broadcastStart({
+      pts: worldPts.map((p) => ({ x: p.x, z: p.z })),
+      jumps: jumpsU.slice(),
+      hills: hills.map((h) => ({ u: h.u, h: h.h })),
+      boosts: boostsU.slice(),
+      env: environment,
+      scenery,
+    });
+  }
+}
+
+function startRaceAudio() {
+  audio.stopRace();
+  audio.setAmbience({ scenery, environment });
+  audio.startRace();
+  audio.setPaused(false);
+}
+
+function restartRace() {
+  if (!race.track) return;
+  race.phys.reset();
+  race.car.group.position.copy(race.phys.pos);
+  race.distance = 0;
+  race.progress = 0;
+  if (race.rivals) {
+    race.rivals.reset();
+    posEl.textContent = race.rivals.rivals.length
+      ? `${race.rivals.rivals.length + 1} / ${race.rivals.rivals.length + 1}`
+      : '—';
+  }
+  race.lastS = race.phys.info.s;
+  race.lap = 1;
+  race.lapClock = 0;
+  race.best = Infinity;
+  race.lapTimes = [];
+  race.countdown = 3.6;
+  race.stage = -1;
+  race.mode = 'countdown';
+  race.lapSectors = [];
+  race.lapColors = [];
+  race.topSpeed = 0;
+  resetSectors();
+  resultsEl.hidden = true;
+  resCommunityEl.hidden = true;
+  hud.hidden = false;
+  lapNoEl.textContent = '1';
+  bestTimeEl.textContent = '--:--.---';
+  lastTimeEl.textContent = '--:--.---';
+  lapTimeEl.textContent = '0:00.000';
+  showToast('3', false, 900);
+  startRaceAudio();
+}
+
+function backToBoard() {
+  teardown();
+  resultsEl.hidden = true;
+  hud.hidden = true;
+  homeEl.hidden = true;
+  settingsEl.hidden = true;
+  partyPanel.hidden = true;
+  homeMenuEl.hidden = false;
+  menuEl.hidden = false;
+  race.mode = 'menu';
+  if (!worldPts) clearShape();
+  refreshBoardState();
+}
+
+/* ── Home, pause and settings ────────────────────────────── */
+
+function showHome(hasResume) {
+  homeEl.hidden = false;
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+  partyPanel.hidden = true;
+  menuEl.hidden = true;
+  resultsEl.hidden = true;
+  hud.hidden = true;
+  btnResume.hidden = !hasResume;
+  if (!hasResume) {
+    teardown();
+    race.mode = 'home';
+  }
+}
+
+function goHome() {
+  keys.clear();
+  showHome(false);
+  refreshBoardState();
+}
+
+function openBoard() {
+  keys.clear();
+  teardown();
+  race.mode = 'menu';
+  homeEl.hidden = true;
+  settingsEl.hidden = true;
+  partyPanel.hidden = true;
+  resultsEl.hidden = true;
+  hud.hidden = true;
+  menuEl.hidden = false;
+  refreshBoardState();
+}
+
+function refreshBoardState() {
+  if (race.mode !== 'menu') return;
+  updateToolbar();
+  const guest = party.inParty() && !party.isHost();
+  btnDrive.disabled = guest || !worldPts;
+  if (guest) setTip('Party race: the host starts the race from their board');
+  else if (raceSource) setTip(`Community track: “${raceSource.name}” — press Drive to race it`);
+  else setTip(worldPts ? 'Circuit ready — press Drive' : 'Drag a loop on the map — or press Random track');
+}
+
+function pauseRace() {
+  if (!race.track) {
+    goHome();
+    return;
+  }
+  race.resumeMode = race.mode;
+  race.mode = 'paused';
+  keys.clear();
+  audio.setPaused(true);
+  showHome(true);
+}
+
+function resumeRace() {
+  if (race.mode !== 'paused') return;
+  race.mode = race.resumeMode || 'race';
+  homeEl.hidden = true;
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+  partyPanel.hidden = true;
+  hud.hidden = false;
+  resultsEl.hidden = race.mode !== 'done';
+  keys.clear();
+  audio.setPaused(false);
+  prev = performance.now();
+}
+
+function handleEscape() {
+  if (communityPanel.isPostOpen) {
+    communityPanel.closePost();
+    return;
+  }
+  if (communityPanel.isOpen) {
+    if (communityPanel.inDetail) communityPanel.showList();
+    else communityPanel.close();
+    return;
+  }
+  if (garage.isOpen) {
+    garage.close();
+    return;
+  }
+  if (!partyPanel.hidden) {
+    closePartyPanel();
+    return;
+  }
+  if (race.mode === 'menu') {
+    goHome();
+  } else if (race.mode === 'paused') {
+    if (!settingsEl.hidden) closeSettings();
+    else resumeRace();
+  } else if (race.mode === 'home') {
+    if (!settingsEl.hidden) closeSettings();
+  } else {
+    pauseRace();
+  }
+}
+
+function openSettings() {
+  settingsEl.hidden = false;
+  homeMenuEl.hidden = true;
+  applyAI(aiEnabled);
+}
+
+function closeSettings() {
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+}
+
+$('btnAgain').addEventListener('click', restartRace);
+$('btnNew').addEventListener('click', backToBoard);
+btnDrive.addEventListener('click', () => startRace(false));
+btnResume.addEventListener('click', resumeRace);
+$('btnDraw').addEventListener('click', openBoard);
+$('btnHome').addEventListener('click', goHome);
+$('btnSettings').addEventListener('click', openSettings);
+$('btnSettingsBack').addEventListener('click', closeSettings);
+qualitySeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyQuality(btn.dataset.q));
+});
+diffSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyDifficulty(btn.dataset.diff));
+});
+aiSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyAI(btn.dataset.ai === 'on'));
+});
+envSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyEnvironment(btn.dataset.env));
+});
+scenerySeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyScenery(btn.dataset.scenery));
+});
+soundSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applySound(btn.dataset.sound === 'on'));
+});
+volumeEl.addEventListener('input', () => applySound(soundOn, Number(volumeEl.value) / 100));
+
+// a soft click for every menu button; drawing-board tools make their own sounds
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('button');
+  if (!btn || btn.disabled || btn.closest('#toolbar')) return;
+  audio.ui(btn.classList.contains('ghost') && /back|cancel|home/i.test(btn.textContent) ? 'back' : 'click');
+}, true);
+
+/* ── Camera toggle ───────────────────────────────────────── */
+
+function toggleCamera() {
+  cameraMode = cameraMode === 'chase' ? 'first' : 'chase';
+  if (race.car) race.car.setFirstPerson(cameraMode === 'first');
+  camModeEl.textContent = cameraMode === 'chase' ? 'CHASE' : 'FIRST';
+  if (race.mode === 'paused') updateCamera(0.016);
+  showToast(cameraMode === 'chase' ? 'CHASE CAM' : 'FIRST PERSON', true, 900);
+}
+
+/* ── Co-op party: login, lobby and remote cars ───────────── */
+
+let partyClock = 0;
+
+function setPartyMessage(text, ok = false) {
+  const el = !authView.hidden ? authMsgEl : (!partyRoomEl.hidden ? roomStatusEl : partyHomeMsgEl);
+  el.textContent = text || '';
+  el.classList.toggle('is-ok', !!ok);
+}
+
+function refreshAuthTabs() {
+  authTabs.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.auth === authMode);
+  });
+  authNameRow.hidden = authMode !== 'signup';
+  btnAuthSubmit.textContent = authMode === 'signup' ? 'Create profile' : 'Log in';
+}
+
+function updatePartyUI() {
+  const session = party.session;
+  const info = party.getPartyInfo();
+
+  if (session) {
+    partyTagEl.textContent = info
+      ? `Signed in as ${session.name} · Party ${info.code}`
+      : `Signed in as ${session.name}`;
+  } else {
+    partyTagEl.textContent = 'Not logged in';
+  }
+  partyTagEl.classList.toggle('is-live', !!info);
+
+  if (info) {
+    partyHudEl.hidden = false;
+    partyHudEl.textContent = `PARTY ${info.code} · ${info.count} DRIVER${info.count === 1 ? '' : 'S'}`;
+  } else {
+    partyHudEl.hidden = true;
+  }
+
+  if (!session) return;
+
+  lobbyNameEl.textContent = session.name;
+  lobbyEmailEl.textContent = session.email;
+  profileDot.style.background = party.paint;
+
+  if (!info) {
+    partyHomeEl.hidden = false;
+    partyRoomEl.hidden = true;
+    btnCreateParty.disabled = false;
+    btnJoinParty.disabled = false;
+    return;
+  }
+
+  partyHomeEl.hidden = true;
+  partyRoomEl.hidden = false;
+  roomCodeEl.textContent = info.code;
+  memberCountEl.textContent = String(info.count);
+  roomStatusEl.textContent = info.isHost
+    ? (info.count > 1
+      ? 'Party is live. Open Draw track and press Drive to start every driver in the race.'
+      : 'Waiting for friends. Share the code above, then open Draw track and press Drive.')
+    : 'Connected. Wait for the host to start the race from Draw track.';
+  roomHintEl.textContent = info.isHost
+    ? 'Your track, paint and environment are sent to every guest when you press Drive.'
+    : 'You drive your own car. The host picks the track and environment.';
+
+  partyMembersEl.innerHTML = '';
+  info.members.forEach((m) => {
+    const li = document.createElement('li');
+    const dot = document.createElement('span');
+    dot.className = 'member-dot';
+    dot.style.background = m.paint || '#e9e6df';
+    const name = document.createElement('span');
+    name.className = 'member-name';
+    name.textContent = m.name + (m.id === info.selfId ? ' (you)' : '');
+    const tag = document.createElement('span');
+    tag.className = 'member-tag' + (m.host ? ' host' : '');
+    tag.textContent = m.host ? 'Host' : 'Driver';
+    li.append(dot, name, tag);
+    partyMembersEl.appendChild(li);
+  });
+}
+
+function updateAuthUI() {
+  const logged = !!party.session;
+  authView.hidden = logged;
+  lobbyView.hidden = !logged;
+  if (!logged) {
+    authMode = 'login';
+    refreshAuthTabs();
+    authMsgEl.textContent = '';
+  }
+  updatePartyUI();
+}
+
+function openPartyPanel() {
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+  partyPanel.hidden = false;
+  authMsgEl.textContent = '';
+  partyHomeMsgEl.textContent = '';
+  if (!authView.hidden) refreshAuthTabs();
+  updatePartyUI();
+}
+
+function closePartyPanel() {
+  partyPanel.hidden = true;
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+}
+
+authTabs.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    authMode = btn.dataset.auth === 'signup' ? 'signup' : 'login';
+    authMsgEl.textContent = '';
+    refreshAuthTabs();
+  });
+});
+
+authForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  authMsgEl.textContent = '';
+  authMsgEl.classList.remove('is-ok');
+  btnAuthSubmit.disabled = true;
+  try {
+    if (authMode === 'signup') {
+      await party.signUp({ name: authNameEl.value, email: authEmailEl.value, password: authPassEl.value });
+    } else {
+      await party.login({ email: authEmailEl.value, password: authPassEl.value });
+    }
+    authPassEl.value = '';
+    updateAuthUI();
+  } catch (err) {
+    authMsgEl.textContent = err.message || 'Could not log in.';
+  } finally {
+    btnAuthSubmit.disabled = false;
+  }
+});
+
+btnCreateParty.addEventListener('click', async () => {
+  partyHomeMsgEl.textContent = 'Creating party…';
+  partyHomeMsgEl.classList.remove('is-ok');
+  btnCreateParty.disabled = true;
+  try {
+    await party.createParty();
+    partyHomeMsgEl.textContent = '';
+  } catch (err) {
+    setPartyMessage(err.message || 'Could not create the party.');
+    btnCreateParty.disabled = false;
+  }
+});
+
+$('joinForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  partyHomeMsgEl.textContent = 'Joining party…';
+  partyHomeMsgEl.classList.remove('is-ok');
+  btnJoinParty.disabled = true;
+  try {
+    await party.joinParty(partyCodeInput.value);
+    partyCodeInput.value = '';
+    partyHomeMsgEl.textContent = '';
+    showToast('JOINED PARTY', true, 1100);
+  } catch (err) {
+    setPartyMessage(err.message || 'Could not join the party.');
+    btnJoinParty.disabled = false;
+  }
+});
+
+$('btnLeaveParty').addEventListener('click', () => {
+  party.leaveParty();
+  partyHomeEl.hidden = false;
+  partyRoomEl.hidden = true;
+  partyHomeMsgEl.textContent = 'You left the party.';
+  updatePartyUI();
+});
+
+$('btnLogout').addEventListener('click', () => {
+  party.logout();
+  authMode = 'login';
+  updateAuthUI();
+});
+
+$('btnCopyCode').addEventListener('click', async () => {
+  const code = party.getPartyInfo()?.code || '';
+  try {
+    await navigator.clipboard.writeText(code);
+    setPartyMessage('Party code copied.', true);
+  } catch {
+    setPartyMessage(`Your party code is ${code}.`, true);
+  }
+});
+
+$('btnParty').addEventListener('click', openPartyPanel);
+
+/* ── Garage and community ────────────────────────────────── */
+
+const garage = createGarage({
+  onChange: (cfg) => {
+    carConfig = cfg;
+    paint = cfg.paint;
+    syncBoardPaint();
+    party.setPaint(paint);
+  },
+  onClose: () => {
+    homeEl.hidden = false;
+  },
+  onDraw: () => openBoard(),
+});
+
+const communityPanel = createCommunityPanel({
+  getDriverName: () => driverName(),
+  setDriverName: (name) => saveDriverName(name),
+  onRace: (track) => raceCommunityTrack(track),
+  onClose: () => {},
+});
+
+$('btnGarage').addEventListener('click', () => {
+  homeEl.hidden = true;
+  garage.open();
+});
+$('btnCommunity').addEventListener('click', () => {
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+  communityPanel.open();
+});
+
+function currentLayout() {
+  return {
+    pts: worldPts.map((p) => ({ x: Math.round(p.x * 100) / 100, z: Math.round(p.z * 100) / 100 })),
+    jumps: jumpsU.slice(),
+    hills: hills.map((h) => ({ u: h.u, h: h.h })),
+    boosts: boostsU.slice(),
+    scenery,
+  };
+}
+
+btnPost.addEventListener('click', () => {
+  if (!worldPts || !shapeMeta) return;
+  communityPanel.openPost(currentLayout(), shapeMeta.lapLen, (track) => {
+    // your own laps on it now count on its leaderboard
+    raceSource = { id: track.id, name: track.name };
+    audio.ui('success');
+    showToast('TRACK POSTED', true, 1600);
+    setTip(`Posted “${track.name}” — press Drive to set the first time`);
+  });
+});
+
+/* Put a saved layout on the board exactly as it was posted, then start the race. */
+function loadLayoutToBoard(layout) {
+  const pts = layout.pts;
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (const p of pts) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z);
+  }
+  const k = Math.min((W * 0.6) / (maxX - minX || 1), (H * 0.6) / (maxZ - minZ || 1));
+  const cx = (minX + maxX) / 2;
+  const cz = (minZ + maxZ) / 2;
+  draft = [];
+  buildShape(pts.map((p) => ({ x: W / 2 + (p.x - cx) * k, y: H / 2 + 10 + (p.z - cz) * k })));
+  // keep the posted world points so every driver races the very same circuit
+  worldPts = pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
+  jumpsU = (layout.jumps || []).slice();
+  hills = (layout.hills || []).map((h) => ({ u: h.u, h: h.h }));
+  boostsU = (layout.boosts || []).slice();
+  applyScenery(layout.scenery || 'normal');
+  setTool('draw');
+  updateToolbar();
+}
+
+function raceCommunityTrack(track) {
+  if (party.inParty() && !party.isHost()) {
+    showToast('THE HOST PICKS THE PARTY TRACK', true, 1600);
+    return;
+  }
+  openBoard();
+  loadLayoutToBoard(track.layout);
+  raceSource = { id: track.id, name: track.name };
+  setTip(`Community track: “${track.name}” — press Drive to race it`);
+  startRace(false);
+  showToast(track.name.toUpperCase(), true, 1400);
+}
+$('btnPartyClose').addEventListener('click', closePartyPanel);
+
+function disposeCar(car) {
+  stage.scene.remove(car.group);
+  car.group.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) {
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => m.dispose());
+    }
+  });
+}
+
+function clearRemoteCars() {
+  for (const rc of remoteCars.values()) disposeCar(rc.car);
+  remoteCars.clear();
+}
+
+function syncRemoteCars(ids) {
+  const keep = new Set(ids);
+  for (const [id, rc] of [...remoteCars.entries()]) {
+    if (!keep.has(id)) {
+      disposeCar(rc.car);
+      remoteCars.delete(id);
+    }
+  }
+}
+
+function handlePartyState(state) {
+  if (!state || state.id === party.selfId) return;
+  if (!race.track || !['countdown', 'race', 'done'].includes(race.mode)) return;
+  const q = Array.isArray(state.quat)
+    ? new THREE.Quaternion(state.quat[0], state.quat[1], state.quat[2], state.quat[3])
+    : new THREE.Quaternion().setFromAxisAngle(UP, state.yaw || 0);
+
+  let rc = remoteCars.get(state.id);
+  if (!rc) {
+    const car = createCar(state.paint || '#e9e6df', { body: typeof state.body === 'string' ? state.body : 'gt' });
+    car.setNight(isNightEnv(environment));
+    car.group.position.set(state.x, state.y, state.z);
+    car.group.quaternion.copy(q);
+    stage.scene.add(car.group);
+    rc = {
+      car,
+      paint: state.paint || '#e9e6df',
+      x: state.x, y: state.y, z: state.z,
+    };
+    remoteCars.set(state.id, rc);
+  }
+  if (typeof state.paint === 'string') rc.paint = state.paint;
+  rc.target = {
+    x: state.x, y: state.y, z: state.z,
+    speed: state.speed || 0,
+    steer: state.steer || 0,
+    brake: !!state.brake,
+    q,
+  };
+}
+
+function updateRemoteCars(dt) {
+  for (const rc of remoteCars.values()) {
+    const t = rc.target;
+    if (!t) continue;
+    const k = 1 - Math.exp(-14 * dt);
+    const p = rc.car.group.position;
+    p.x += (t.x - p.x) * k;
+    p.y += (t.y - p.y) * k;
+    p.z += (t.z - p.z) * k;
+    rc.car.group.quaternion.slerp(t.q, 1 - Math.exp(-12 * dt));
+    rc.car.update(dt, t.speed, t.steer);
+    rc.car.setBrake(t.brake);
+  }
+}
+
+function handlePartyStart(payload) {
+  if (!payload || !Array.isArray(payload.pts) || payload.pts.length < 3) return;
+  if (party.isHost()) return;
+  partyPanel.hidden = true;
+  homeEl.hidden = true;
+  settingsEl.hidden = true;
+  homeMenuEl.hidden = false;
+  if (payload.env) applyEnvironment(payload.env);
+  if (payload.scenery) applyScenery(payload.scenery);
+  worldPts = payload.pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
+  const frac = (u) => Number.isFinite(u) && u >= 0 && u < 1;
+  jumpsU = Array.isArray(payload.jumps) ? payload.jumps.filter(frac).slice(0, MAX_JUMPS) : [];
+  boostsU = Array.isArray(payload.boosts) ? payload.boosts.filter(frac).slice(0, MAX_BOOSTS) : [];
+  hills = Array.isArray(payload.hills)
+    ? payload.hills
+      .filter((h) => h && frac(h.u) && Object.values(HILL_HEIGHTS).includes(h.h))
+      .slice(0, MAX_HILLS)
+      .map((h) => ({ u: h.u, h: h.h }))
+    : [];
+  raceSource = null;
+  shapePx = null;
+  shapeMeta = null;
+  previewPx = null;
+  draft = [];
+  btnDrive.disabled = false;
+  startRace(true);
+  showToast('PARTY RACE', true, 1300);
+}
+
+/* ── Camera + visuals ────────────────────────────────────── */
+
+const tmpQ = new THREE.Quaternion();
+const tmpQ2 = new THREE.Quaternion();
+const tmpM = new THREE.Matrix4();
+const tmpT = new THREE.Vector3();
+const tmpR = new THREE.Vector3();
+const tmpUp = new THREE.Vector3();
+const lookAt = new THREE.Vector3();
+const fpPos = new THREE.Vector3();
+const fpLook = new THREE.Vector3();
+// the smoothed chase position lives apart from the camera so a look back never drags it
+const chasePos = new THREE.Vector3();
+
+function updateCamera(dt) {
+  const phys = race.phys;
+  const cam = stage.camera;
+  const fwdX = Math.sin(phys.yaw);
+  const fwdZ = Math.cos(phys.yaw);
+
+  if (race.lookBack && race.car) {
+    updateChase(dt, phys, fwdX, fwdZ);
+    race.car.group.updateMatrixWorld(true);
+    if (cameraMode === 'first') {
+      // a rear camera just behind the tail, like a mirror view
+      fpPos.set(0, 1.35, -2.9);
+      fpLook.set(-phys.steer * 1.2, 1.0, -20);
+    } else {
+      // ahead of the nose looking back over the car at whoever is chasing
+      fpPos.set(0, 2.7, 7.2);
+      fpLook.set(0, 1.3, -14);
+    }
+    race.car.group.localToWorld(fpPos);
+    race.car.group.localToWorld(fpLook);
+    cam.position.copy(fpPos);
+    cam.lookAt(fpLook);
+    cam.fov += (66 - cam.fov) * Math.min(1, dt * 6);
+    cam.updateProjectionMatrix();
+    return;
+  }
+
+  if (cameraMode === 'first' && race.car) {
+    updateChase(dt, phys, fwdX, fwdZ);
+    // first-person hood camera: just ahead of the glass so the bonnet leads the view
+    race.car.group.updateMatrixWorld(true);
+    fpPos.copy(race.car.eye || fpPos.set(0, 1.17, 0.95));
+    race.car.group.localToWorld(fpPos);
+    fpLook.set(phys.steer * 1.3, 1.0, 14);
+    race.car.group.localToWorld(fpLook);
+    // lock to the car: any lag leaves the camera behind the glass at speed
+    cam.position.copy(fpPos);
+    if (phys.collide > 0) {
+      const shake = phys.collide * 1.1;
+      cam.position.x += (Math.random() - 0.5) * shake;
+      cam.position.y += (Math.random() - 0.5) * shake * 0.6;
+    }
+    cam.lookAt(fpLook);
+    const fovTarget = 68 + Math.min(16, phys.speed * 0.16);
+    cam.fov += (fovTarget - cam.fov) * Math.min(1, dt * 5);
+    cam.updateProjectionMatrix();
+    return;
+  }
+
+  updateChase(dt, phys, fwdX, fwdZ);
+  cam.position.copy(chasePos);
+
+  if (phys.collide > 0) {
+    const shake = phys.collide * 1.6;
+    cam.position.x += (Math.random() - 0.5) * shake;
+    cam.position.y += (Math.random() - 0.5) * shake * 0.6;
+  }
+
+  const ahead = 11 + phys.speed * 0.06;
+  lookAt.set(phys.pos.x + fwdX * ahead, phys.pos.y + 1.4, phys.pos.z + fwdZ * ahead);
+  cam.lookAt(lookAt);
+
+  const fovTarget = 62 + Math.min(18, phys.speed * 0.2);
+  cam.fov += (fovTarget - cam.fov) * Math.min(1, dt * 4);
+  cam.updateProjectionMatrix();
+}
+
+/* Move the smoothed chase point behind the car (used even while looking back). */
+function updateChase(dt, phys, fwdX, fwdZ) {
+  const behind = 8.6 + Math.min(2.6, phys.speed * 0.032);
+  const height = 3.4 + Math.min(0.9, phys.speed * 0.011);
+
+  // the smoothing below trails the target by speed / 8 m; lead the target by most of that
+  // so the camera still eases back at speed but stays close to the car
+  let desiredX = phys.pos.x - fwdX * behind + phys.vel.x * 0.09;
+  let desiredZ = phys.pos.z - fwdZ * behind + phys.vel.z * 0.09;
+  const under = race.track.nearest(new THREE.Vector3(desiredX, 0, desiredZ), phys.info.index);
+  // keep the chase camera inside the barriers so walls and buildings never come between it and the car
+  const camLat = race.track.limit - 0.6;
+  if (Math.abs(under.lateral) > camLat) {
+    const pull = Math.abs(under.lateral) - camLat;
+    const side = Math.sign(under.lateral);
+    desiredX -= under.rx * side * pull;
+    desiredZ -= under.rz * side * pull;
+  }
+
+  const lerp = 1 - Math.exp(-8 * dt);
+  chasePos.x += (desiredX - chasePos.x) * lerp;
+  chasePos.z += (desiredZ - chasePos.z) * lerp;
+  const targetY = Math.max(phys.pos.y + height, under.y + 1.6);
+  chasePos.y += (targetY - chasePos.y) * (1 - Math.exp(-4.5 * dt));
+}
+
+function placeCar(dt, input) {
+  const phys = race.phys;
+  const car = race.car;
+  const info = phys.info;
+
+  tmpT.set(info.tx, info.ty + Math.tan(phys.pitch), info.tz).normalize();
+  tmpR.set(info.rx, 0, info.rz).normalize();
+  tmpUp.crossVectors(tmpT, tmpR).normalize();
+  tmpM.makeBasis(tmpR, tmpUp, tmpT);
+  tmpQ.setFromRotationMatrix(tmpM);
+
+  const trackYaw = Math.atan2(info.tx, info.tz);
+  tmpQ2.setFromAxisAngle(UP, phys.yaw - trackYaw);
+  car.group.quaternion.copy(tmpQ).multiply(tmpQ2);
+  car.group.position.copy(phys.pos);
+
+  car.update(dt, phys.forwardSpeed, phys.steer);
+  car.setBrake(input.brake === 1 || input.handbrake);
+}
+
+function updateHud() {
+  const phys = race.phys;
+  const kmh = phys.speed * 3.6;
+  const reversed = phys.forwardSpeed < -0.5;
+  speedEl.textContent = String(Math.round(kmh));
+
+  let gear = 'N';
+  if (reversed) gear = 'R';
+  else if (kmh > 2) gear = String(Math.min(6, 1 + Math.floor(kmh / 62)));
+  gearEl.textContent = gear;
+
+  const band = 62;
+  const gearIndex = Math.min(5, Math.max(0, Math.floor(kmh / band)));
+  const within = (kmh - gearIndex * band) / band;
+  const frac = reversed
+    ? Math.min(1, kmh / 60)
+    : clamp((gearIndex + within) / 6, 0, 1);
+  drawGauge(frac, kmh);
+  drawMinimap();
+
+  offTrackEl.classList.toggle('show', phys.offTrack && race.mode === 'race');
+
+  if (race.rivals) {
+    posEl.textContent = race.rivals.rivals.length
+      ? `${race.rivals.playerPosition(race.progress)} / ${race.rivals.rivals.length + 1}`
+      : (party.inParty() ? 'PARTY' : '—');
+  }
+
+  lapTimeEl.textContent = fmt(race.lapClock);
+}
+
+/* ── Race sound ──────────────────────────────────────────── */
+
+const rivalSound = [];
+
+function updateRaceAudio(input) {
+  const phys = race.phys;
+  const ev = phys.events;
+  const driving = race.mode === 'race' || race.mode === 'done';
+  const kmh = phys.speed * 3.6;
+  const reversed = phys.forwardSpeed < -0.5;
+  const gear = reversed || kmh < 2 ? 0 : Math.min(6, 1 + Math.floor(kmh / 62));
+  const within = clamp((kmh - (gear - 1) * 62) / 62, 0, 1);
+  const rpm = gear === 0 ? (reversed ? clamp(kmh / 40, 0.15, 0.7) : 0.15 + (input.throttle ? 0.1 : 0)) : 0.2 + within * 0.8;
+  if (gear !== race.gear && gear > 0 && race.gear > 0) audio.shift(gear > race.gear);
+  race.gear = gear;
+
+  audio.updateCar({
+    speed: phys.speed,
+    rpm,
+    gear,
+    throttle: driving ? input.throttle : (race.mode === 'countdown' ? input.throttle : 0),
+    brake: input.brake,
+    slip: phys.air ? 0 : Math.min(1, phys.slip * Math.min(1, phys.speed / 14)),
+    offTrack: phys.offTrack,
+    air: phys.air,
+    boost: phys.boost > 0,
+  });
+
+  const wallHit = ev.hit > 1.5;
+  if (wallHit) audio.impact(clamp(ev.hit / 26, 0.1, 1));
+  if (ev.land > 2) audio.land(clamp(ev.land / 12, 0.1, 1));
+  if (ev.boost) audio.boostPad();
+  ev.hit = 0;
+  ev.land = 0;
+  ev.boost = false;
+  ev.takeoff = false;
+
+  // rivals bump the player through their own code; listen for the shake it leaves
+  if (!wallHit && phys.collide > (race.lastCollide || 0) + 0.05) audio.impact(clamp(phys.collide * 2, 0.15, 0.8));
+  race.lastCollide = phys.collide;
+
+  if (scenery === 'daytona') {
+    // the stands run round the outside of the loop
+    const out = phys.info.lateral * race.track.outsideSide;
+    audio.setCrowdProximity(clamp(0.55 + out / (race.track.limit * 2), 0, 1));
+  }
+
+  audio.setLookBack(race.lookBack);
+
+  rivalSound.length = 0;
+  if (race.rivals) {
+    const rx = Math.cos(phys.yaw);
+    const rz = -Math.sin(phys.yaw);
+    for (const rv of race.rivals.rivals) {
+      const p = rv.car.group.position;
+      const dx = p.x - phys.pos.x;
+      const dz = p.z - phys.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 90) continue;
+      rivalSound.push({ distance: d, speed: rv.speed || 0, pan: clamp(((dx * rx + dz * rz) / Math.max(d, 1)) * 0.9, -1, 1) });
+    }
+    rivalSound.sort((a, b) => a.distance - b.distance);
+  }
+  audio.updateRivals(rivalSound.slice(0, 3));
+}
+
+/* ── Main loop ───────────────────────────────────────────── */
+
+function update(dt) {
+  const input = readInput();
+
+  if (race.mode === 'countdown') {
+    race.countdown -= dt;
+    const elapsed = 3.6 - race.countdown;
+    const stage = Math.floor(elapsed / 0.9);
+
+    if (stage !== race.stage) {
+      race.stage = stage;
+      if (stage < 3) {
+        showToast(String(3 - stage), false, 900);
+        audio.countdown(3 - stage);
+      } else {
+        showToast('GO', false, 800);
+        audio.countdown(0);
+        audio.crowdCheer(0.8);
+        race.mode = 'race';
+        race.lapClock = 0;
+        race.lastS = race.phys.info.s;
+        resetSectors();
+      }
+    }
+
+    // hold the car still on the line until the lights go out
+    race.phys.vel.set(0, 0, 0);
+  } else if (race.mode === 'race') {
+    race.phys.update(dt, input);
+    race.lapClock += dt;
+
+    const phys = race.phys;
+    const L = race.track.length;
+    let ds = phys.info.s - race.lastS;
+    if (ds > L / 2) ds -= L;
+    if (ds < -L / 2) ds += L;
+    race.lastS = phys.info.s;
+    if (ds > 0) {
+      race.distance += ds;
+      race.progress += ds;
+    }
+
+    // sector splits at each third of the lap; the third one is the line
+    while (race.distance >= ((race.sector + 1) * L) / 3) {
+      const last = race.sector === 2;
+      completeSector();
+      if (last) {
+        race.distance -= L;
+        finishLap();
+      }
+      if (race.mode !== 'race') break;
+    }
+    race.topSpeed = Math.max(race.topSpeed, phys.speed);
+  }
+
+  if (race.rivals && (race.mode === 'race' || race.mode === 'done')) {
+    race.rivals.update(dt);
+  }
+  if (race.mode === 'race' && race.rivals) {
+    race.rivals.resolvePlayerContact(race.phys);
+  }
+
+  if (race.phys) {
+    race.lookBack = keys.has('KeyB') && ['countdown', 'race', 'done'].includes(race.mode);
+    lookBackEl.classList.toggle('show', race.lookBack);
+    placeCar(dt, input);
+    updateRaceAudio(input);
+    race.track.update(dt);
+
+    // co-op: send our pose about 15 times a second and smooth the others
+    partyClock += dt;
+    if (party.inParty() && ['countdown', 'race', 'done'].includes(race.mode) && partyClock >= 0.066) {
+      partyClock = 0;
+      const q = race.car.group.quaternion;
+      party.sendState({
+        x: race.phys.pos.x, y: race.phys.pos.y, z: race.phys.pos.z,
+        yaw: race.phys.yaw,
+        speed: race.phys.forwardSpeed,
+        steer: race.phys.steer,
+        brake: input.brake === 1 || input.handbrake,
+        quat: [q.x, q.y, q.z, q.w],
+        body: carConfig.body,
+      });
+    }
+    updateRemoteCars(dt);
+
+    updateCamera(dt);
+    updateHud();
+    stage.setSunTarget(race.phys.pos);
+  }
+
+  stage.update(dt);
+  stage.render();
+}
+
+let prev = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
+  prev = now;
+
+  if (race.mode === 'menu') {
+    drawBoard(now);
+  } else if (race.mode === 'home' || race.mode === 'paused') {
+    if (race.track && !garage.isOpen) {
+      stage.update(dt);
+      stage.render();
+    }
+  } else {
+    update(dt);
+  }
+
+  requestAnimationFrame(frame);
+}
+
+/* ── Boot ────────────────────────────────────────────────── */
+
+resize();
+window.addEventListener('resize', resize);
+applyQuality(quality);
+applyAI(aiEnabled);
+applyDifficulty(difficulty);
+applyEnvironment(environment);
+applyScenery(scenery);
+applySound(soundOn, volume);
+syncBoardPaint();
+party.restoreSession();
+updateAuthUI();
+setTip('Drag a loop on the map — or press Random track');
+homeEl.hidden = false;
+menuEl.hidden = true;
+race.mode = 'home';
+requestAnimationFrame(frame);
+
+// small debug handle for in-page checks; dev server only, stripped from builds
+if (import.meta.env.DEV) {
+  globalThis.__tf = {
+    race, party, remoteCars, stage, audio, community, keys, frame, garage,
+    get carConfig() { return carConfig; },
+    get hills() { return hills; },
+    get boostsU() { return boostsU; },
+    get environment() { return environment; },
+    get scenery() { return scenery; },
+    get aiEnabled() { return aiEnabled; },
+    get previewPx() { return previewPx; },
+    get jumpsU() { return jumpsU; },
+  };
+}
