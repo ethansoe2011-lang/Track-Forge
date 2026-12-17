@@ -19,7 +19,8 @@ const BOOST_TIME = 1.5;      // seconds of push after a boost pad
 const BOOST_ACC = 15;
 const BOOST_TOP = 0.14;      // extra top speed at full boost
 const PIT_SPEED = 24;        // m/s, about 86 km/h, in the pit lane
-const REPAIR_TIME = 4;       // seconds to repair full damage at a stop
+export const PIT_SERVICE_TIME = 4; // seconds held in the pit stop bay while the car is repaired
+const PIT_STOP_SPEED = 8;    // m/s; slower than this in the bay starts the pit stop
 // damage slows the car: at full damage it loses this share of each trait
 export const DAMAGE_POWER = 0.42;
 export const DAMAGE_TOP = 0.28;
@@ -52,7 +53,10 @@ export class CarPhysics {
     this.damageEnabled = true;
     this.inPit = false;
     this.pitBox = false;
-    this.repairing = false;
+    this.servicing = false; // true while held in the pit stop bay
+    this.pitClock = 0;      // seconds spent in the current pit stop
+    this.pitTimer = 0;      // seconds left in the current pit stop
+    this.pitDone = false;   // repair finished; drive away
     // one-frame events for sound and effects; read and cleared by the game loop
     this.events = { hit: 0, land: 0, boost: false, takeoff: false };
     this.info = track.nearest(new THREE.Vector3(track.samples[0].p.x, 0, track.samples[0].p.z));
@@ -87,7 +91,10 @@ export class CarPhysics {
     this.damage = 0;
     this.inPit = false;
     this.pitBox = false;
-    this.repairing = false;
+    this.servicing = false;
+    this.pitClock = 0;
+    this.pitTimer = 0;
+    this.pitDone = false;
     this.info = track.nearest(this.pos, idx);
   }
 
@@ -127,6 +134,35 @@ export class CarPhysics {
 
     const near = track.nearest(this.pos, this.hint);
     this.hint = near.index;
+
+    // pit stop: the car is held in the bay until the crew finishes
+    if (this.servicing) {
+      this.vel.set(0, 0, 0);
+      this.steer *= Math.max(0, 1 - dt * 24);
+      this.speed = 0;
+      this.forwardSpeed = 0;
+      this.slip = 0;
+      this.air = false;
+      this.vy = 0;
+      this.pitch = 0;
+      this.pos.y = near.y;
+      this.info = near;
+      this.inPit = true;
+      this.offTrack = false;
+      this.pitBox = true;
+      this.pitClock += dt;
+      this.pitTimer = Math.max(0, PIT_SERVICE_TIME - this.pitClock);
+      if (this.pitClock >= PIT_SERVICE_TIME) {
+        this.damage = 0;
+        this.servicing = false;
+        this.pitDone = true;
+        this.pitClock = 0;
+        this.pitTimer = 0;
+      }
+      if (this.collide > 0) this.collide = Math.max(0, this.collide - dt);
+      return;
+    }
+
     const air = this.air;
     const inPit = !air && track.inPit(near.s, near.lateral);
     const off = !air && !inPit && Math.abs(near.lateral) > hw + 1.1;
@@ -283,14 +319,21 @@ export class CarPhysics {
     this.hint = n2.index;
     this.info = n2;
 
-    // pit box: a slow or stopped car repairs its damage
+    // pit stop: slow down in the marked bay to start the service
     const pitNow = track.pitInfoAt(n2.s);
     this.inPit = !this.air && track.inPit(n2.s, n2.lateral);
     this.offTrack = !this.inPit && Math.abs(n2.lateral) > hw + 1.1;
     this.pitBox = this.inPit && pitNow.box;
-    const speedNow = this.vel.length();
-    this.repairing = this.pitBox && speedNow < 9 && this.damageEnabled && this.damage > 0.001;
-    if (this.repairing) this.damage = Math.max(0, this.damage - dt / REPAIR_TIME);
+    if (!this.pitBox) this.pitDone = false;
+    if (this.pitBox && this.vel.length() < PIT_STOP_SPEED && this.damageEnabled && this.damage > 0.001) {
+      this.servicing = true;
+      this.pitDone = false;
+      this.pitClock = 0;
+      this.pitTimer = PIT_SERVICE_TIME;
+      this.vel.set(0, 0, 0);
+      this.speed = 0;
+      this.forwardSpeed = 0;
+    }
 
     // boost pads refill the push; it fades out over BOOST_TIME
     if (!this.air && track.boostAt(n2.s, n2.lateral)) {

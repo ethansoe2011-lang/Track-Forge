@@ -864,6 +864,9 @@ const PIT_ENTRY = 80;
 const PIT_EXIT = 112;
 const PIT_BOX_FROM = 4;
 const PIT_BOX_TO = 64;
+// the one marked pit stop bay where cars stop to get repaired
+const PIT_STOP_FROM = 30;
+const PIT_STOP_TO = 41;
 const PIT_TAPER = 42;
 const PIT_INNER_OFFSET = 1.3;
 const PIT_WIDTH = 4.6;
@@ -1004,7 +1007,7 @@ export class Track {
       f,
       inner,
       outer,
-      box: sd >= PIT_BOX_FROM && sd <= PIT_BOX_TO,
+      box: sd >= PIT_STOP_FROM && sd <= PIT_STOP_TO,
     };
   }
 
@@ -1516,6 +1519,27 @@ export class Track {
       const pitRoad = new THREE.Mesh(ribbon(samples, pitLatA, pitLatB, 0.045, 0.045, this.length / 16), this.roadMat);
       pitRoad.receiveShadow = true;
       this.group.add(pitRoad);
+
+      // marked pit stop bay: a white outline with a yellow box inside it
+      for (const [inset, y, color] of [[0.3, 0.052, 0xf2f2ee], [0.62, 0.062, 0xffc21f]]) {
+        const a = new Float32Array(this.count);
+        const b = new Float32Array(this.count);
+        for (let i = 0; i < this.count; i++) {
+          const p = this.pitInfoAt(samples[i].u * this.length);
+          if (p.box) {
+            a[i] = this.pitSide * (p.inner + inset);
+            b[i] = this.pitSide * (p.outer - inset);
+          } else {
+            // keep a tiny width outside the bay so the strip keeps its facing
+            a[i] = this.pitSide * (p.inner + inset);
+            b[i] = this.pitSide * (p.inner + inset + 0.01);
+          }
+        }
+        const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.05 });
+        const mark = new THREE.Mesh(ribbon(samples, a, b, y, y, this.length / 16), mat);
+        mark.receiveShadow = true;
+        this.group.add(mark);
+      }
     }
 
     this.kerbMat = new THREE.MeshStandardMaterial({

@@ -217,7 +217,7 @@ const SCENERY_NOTES = {
 };
 
 const DAMAGE_NOTES = {
-  on: 'Crashes damage your car, cut its power and show on the body. Repair in the pit lane.',
+  on: 'Crashes damage your car, cut its power and show on the body. Stop in the pit stop box to repair.',
   off: 'No crash damage and no body damage. Cars still bump each other.',
 };
 
@@ -2611,11 +2611,15 @@ function updatePitHud() {
     return;
   }
   pitStatusEl.hidden = false;
-  if (phys.repairing) {
-    pitStatusEl.textContent = `PIT STOP — REPAIRING ${Math.round(phys.damage * 100)}%`;
+  if (phys.servicing) {
+    pitStatusEl.textContent = `PIT STOP — SERVICING ${phys.pitTimer.toFixed(1)}s`;
+    pitStatusEl.classList.add('repairing');
+  } else if (phys.pitDone) {
+    pitStatusEl.textContent = 'PIT STOP COMPLETE — GO';
     pitStatusEl.classList.add('repairing');
   } else if (phys.pitBox) {
-    pitStatusEl.textContent = 'PIT BOX — STOP TO REPAIR';
+    const need = phys.damageEnabled && phys.damage > 0.001;
+    pitStatusEl.textContent = need ? 'PIT STOP — SLOW DOWN TO STOP' : 'PIT STOP — NO DAMAGE';
     pitStatusEl.classList.remove('repairing');
   } else {
     pitStatusEl.textContent = 'PIT LANE — SPEED LIMIT';
