@@ -5,10 +5,22 @@ const PEER_PREFIX = 'trackforge-party-';
 const ACCOUNT_KEY = 'apex-accounts';
 const SESSION_KEY = 'apex-session';
 
+// STUN finds a direct path between players. TURN relays the traffic when a
+// direct path is blocked (for example, two players on different networks
+// behind strict routers). Without TURN the join waits forever.
 const ICE = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
+    {
+      urls: [
+        'turn:eu-0.turn.peerjs.com:3478?transport=udp',
+        'turn:eu-0.turn.peerjs.com:3478?transport=tcp',
+        'turn:us-0.turn.peerjs.com:3478?transport=udp',
+        'turn:us-0.turn.peerjs.com:3478?transport=tcp',
+      ],
+      username: 'peerjs',
+      credential: 'peerjsp',
+    },
   ],
 };
 
@@ -368,7 +380,7 @@ export class PartyManager {
         this._resetParty();
         reject(new Error(message));
       };
-      const timer = setTimeout(() => fail('The party did not answer. Check the code and your connection.'), 14000);
+      const timer = setTimeout(() => fail('The party did not answer. Check the code and your connection.'), 20000);
 
       peer.on('open', () => {
         if (!this.party || this.party.peer !== peer) return;
@@ -396,6 +408,11 @@ export class PartyManager {
         });
         conn.on('error', () => {
           if (!settled) fail('Could not connect to the host. Try again.');
+        });
+        conn.on('iceStateChanged', (state) => {
+          if (state === 'failed' && !settled) {
+            fail('Could not reach the host. A firewall or network may block the connection.');
+          }
         });
       });
 
