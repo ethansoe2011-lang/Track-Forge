@@ -6,23 +6,33 @@ const ACCOUNT_KEY = 'apex-accounts';
 const SESSION_KEY = 'apex-session';
 
 // STUN finds a direct path between players. TURN relays the traffic when a
-// direct path is blocked (for example, two players on different networks
-// behind strict routers). Without TURN the join waits forever.
-const ICE = {
-  iceServers: [
+// direct path is blocked (for example, Windows firewall or two players on
+// different networks). PeerJS no longer offers a public TURN relay, so the
+// relay comes from ExpressTURN (free account). Set VITE_TURN_USERNAME and
+// VITE_TURN_PASSWORD at build time to turn it on.
+const TURN_USERNAME = import.meta.env.VITE_TURN_USERNAME || '';
+const TURN_PASSWORD = import.meta.env.VITE_TURN_PASSWORD || '';
+
+function buildIceServers() {
+  const servers = [
     { urls: 'stun:stun.l.google.com:19302' },
-    {
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ];
+  if (TURN_USERNAME && TURN_PASSWORD) {
+    servers.push({
       urls: [
-        'turn:eu-0.turn.peerjs.com:3478?transport=udp',
-        'turn:eu-0.turn.peerjs.com:3478?transport=tcp',
-        'turn:us-0.turn.peerjs.com:3478?transport=udp',
-        'turn:us-0.turn.peerjs.com:3478?transport=tcp',
+        'turn:relay1.expressturn.com:3478?transport=udp',
+        'turn:relay1.expressturn.com:3478?transport=tcp',
+        'turns:relay1.expressturn.com:443?transport=tcp',
       ],
-      username: 'peerjs',
-      credential: 'peerjsp',
-    },
-  ],
-};
+      username: TURN_USERNAME,
+      credential: TURN_PASSWORD,
+    });
+  }
+  return servers;
+}
+
+const ICE = { iceServers: buildIceServers() };
 
 const read = (key, fallback) => {
   try {
