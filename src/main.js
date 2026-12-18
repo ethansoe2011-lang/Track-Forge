@@ -7,7 +7,7 @@ import { audio } from './audio.js';
 import { community, savedDriverName, saveDriverName } from './community.js';
 import { createCommunityPanel } from './communityPanel.js';
 import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
-import { CarPhysics } from './physics.js';
+import { CarPhysics, DAMAGE_ZONES } from './physics.js';
 import { RivalField, DIFFICULTY } from './rivals.js';
 import { PartyManager } from './party.js';
 
@@ -98,6 +98,7 @@ const damageSeg = $('damageSeg');
 const damageHint = $('damageHint');
 const damagePctEl = $('damagePct');
 const pitStatusEl = $('pitStatus');
+const damageReportEl = $('damageReport');
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TOTAL_LAPS = 3;
@@ -322,7 +323,7 @@ function applyCollisionDamage(on) {
   damageHint.textContent = DAMAGE_NOTES[collisionDamage ? 'on' : 'off'];
   if (race.phys) {
     race.phys.setDamageEnabled(collisionDamage);
-    if (!collisionDamage) race.phys.damage = 0;
+    if (!collisionDamage) race.phys.clearDamage();
   }
   if (race.rivals) {
     race.rivals.damageEnabled = collisionDamage;
@@ -2307,6 +2308,7 @@ function handlePartyState(state) {
     steer: state.steer || 0,
     brake: !!state.brake,
     damage: clamp(Number(state.damage) || 0, 0, 1),
+    parts: readDamageParts(state.parts),
     q,
   };
 }
@@ -2327,7 +2329,7 @@ function updateRemoteCars(dt) {
     rc.car.group.quaternion.slerp(t.q, 1 - Math.exp(-12 * dt));
     rc.car.update(dt, t.speed, t.steer);
     rc.car.setBrake(t.brake);
-    rc.car.setDamage(collisionDamage ? t.damage : 0);
+    rc.car.setDamage(collisionDamage ? t.damage : 0, collisionDamage ? t.parts : null);
   }
 }
 
@@ -2375,7 +2377,7 @@ function resolveRemoteContacts(phys, dt) {
           phys.vel.z += nz * (4.2 + closing * 0.12);
           phys.collide = Math.max(phys.collide, Math.min(0.45, 0.2 + closing * 0.015));
           phys.events.hit = Math.max(phys.events.hit, 8 + closing * 0.5);
-          phys.addDamage(clamp(0.06 + closing * 0.007, 0.06, 0.24));
+          phys.addDamage(clamp(0.06 + closing * 0.007, 0.06, 0.24), -nx, -nz);
           // the other driver also takes the hit on their own screen; slow their car here too
           t.speed *= 0.72;
           rc.contact = 0.4;
@@ -2589,6 +2591,7 @@ function updateHud() {
 
   offTrackEl.classList.toggle('show', phys.offTrack && race.mode === 'race');
   damagePctEl.textContent = `${Math.round((collisionDamage ? phys.damage : 0) * 100)}%`;
+  updateDamageReport(phys);
 
   if (race.rivals) {
     posEl.textContent = race.rivals.rivals.length
@@ -2602,6 +2605,42 @@ function updateHud() {
 /* ── Race sound ──────────────────────────────────────────── */
 
 const rivalSound = [];
+
+/* Zone damage from a peer; null if missing or malformed. */
+function readDamageParts(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const k of DAMAGE_ZONES) out[k] = clamp(Number(raw[k]) || 0, 0, 1);
+  return out;
+}
+
+// a zone shows up in the HUD once it is this damaged
+const PART_SHOW = 0.15;
+const PART_NOTES = [
+  ['fl', 'FRONT-LEFT WHEEL — STEERING PULLS LEFT'],
+  ['fr', 'FRONT-RIGHT WHEEL — STEERING PULLS RIGHT'],
+  ['rear', 'REAR WING — LESS POWER'],
+  ['front', 'NOSE — LOWER TOP SPEED'],
+  ['rl', 'REAR-LEFT WHEEL — WHEELSPIN'],
+  ['rr', 'REAR-RIGHT WHEEL — WHEELSPIN'],
+];
+let damageReportText = '';
+
+function updateDamageReport(phys) {
+  let text = '';
+  if (collisionDamage && race.mode === 'race' && !phys.servicing) {
+    const lines = PART_NOTES
+      .filter(([k]) => phys.parts[k] >= PART_SHOW)
+      .sort((a, b) => phys.parts[b[0]] - phys.parts[a[0]])
+      .slice(0, 3)
+      .map(([k, note]) => `${note} ${Math.round(phys.parts[k] * 100)}%`);
+    text = lines.join('\n');
+  }
+  if (text === damageReportText) return;
+  damageReportText = text;
+  damageReportEl.textContent = text;
+  damageReportEl.hidden = !text;
+}
 
 function updatePitHud() {
   const phys = race.phys;
@@ -2773,11 +2812,12 @@ function update(dt) {
         quat: [q.x, q.y, q.z, q.w],
         body: carConfig.body,
         damage: race.phys.damage,
+        parts: race.phys.parts,
       });
     }
     updateRemoteCars(dt);
     if (race.mode === 'race') resolveRemoteContacts(race.phys, dt);
-    if (race.car) race.car.setDamage(collisionDamage ? race.phys.damage : 0);
+    if (race.car) race.car.setDamage(collisionDamage ? race.phys.damage : 0, collisionDamage ? race.phys.parts : null);
     updatePitHud();
 
     updateCamera(dt);

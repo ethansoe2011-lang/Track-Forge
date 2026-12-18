@@ -21,10 +21,17 @@ const BOOST_TOP = 0.14;      // extra top speed at full boost
 const PIT_SPEED = 24;        // m/s, about 86 km/h, in the pit lane
 export const PIT_SERVICE_TIME = 4; // seconds held in the pit stop bay while the car is repaired
 const PIT_STOP_SPEED = 8;    // m/s; slower than this in the bay starts the pit stop
-// damage slows the car: at full damage it loses this share of each trait
-export const DAMAGE_POWER = 0.42;
-export const DAMAGE_TOP = 0.28;
-export const DAMAGE_GRIP = 0.34;
+// overall damage slows the car a little: at full damage it loses this share of each trait
+export const DAMAGE_POWER = 0.2;
+export const DAMAGE_TOP = 0.12;
+export const DAMAGE_GRIP = 0.14;
+// each damage zone also breaks one part of the handling (see update):
+//   front  nose, splitter and radiator: drag and overheating cut top speed, the nose washes wide
+//   rear   wing, diffuser and engine bay: less power and a loose tail at speed
+//   fl/fr  front wheels (+x is the car's left): weaker, slower steering that pulls to that side
+//   rl/rr  rear wheels: wheelspin, a looser tail and a drag toward that side
+export const DAMAGE_ZONES = ['front', 'rear', 'fl', 'fr', 'rl', 'rr'];
+const WHEEL_DIRS = { fl: [1, 1], fr: [-1, 1], rl: [1, -1], rr: [-1, -1] };
 
 export class CarPhysics {
   /* spec: small multipliers from the garage car { power, topSpeed, grip } */
@@ -50,6 +57,8 @@ export class CarPhysics {
     this.pitch = 0;        // nose-up angle from ramps and flight
     this.boost = 0;        // seconds of boost left
     this.damage = 0;       // 0..1 crash damage
+    this.parts = { front: 0, rear: 0, fl: 0, fr: 0, rl: 0, rr: 0 }; // 0..1 damage per zone
+    this.wobble = 0;       // phase of the shake from a bent wheel
     this.damageEnabled = true;
     this.inPit = false;
     this.pitBox = false;
@@ -88,7 +97,7 @@ export class CarPhysics {
     this.rampVy = 0;
     this.pitch = 0;
     this.boost = 0;
-    this.damage = 0;
+    this.clearDamage();
     this.inPit = false;
     this.pitBox = false;
     this.servicing = false;
@@ -100,12 +109,63 @@ export class CarPhysics {
 
   setDamageEnabled(on) {
     this.damageEnabled = !!on;
-    if (!on) this.damage = 0;
+    if (!on) this.clearDamage();
   }
 
-  addDamage(amount) {
+  clearDamage() {
+    this.damage = 0;
+    for (const k of DAMAGE_ZONES) this.parts[k] = 0;
+  }
+
+  /* dirX/dirZ: world direction from the car toward the impact. Without it the hit
+     lands on the suspension (a hard landing) and spreads over all four wheels. */
+  addDamage(amount, dirX = 0, dirZ = 0) {
     if (!this.damageEnabled || !(amount > 0)) return;
     this.damage = clamp(this.damage + amount, 0, 1);
+    const parts = this.parts;
+    const len = Math.hypot(dirX, dirZ);
+    if (len < 1e-6) {
+      for (const k of ['fl', 'fr', 'rl', 'rr']) parts[k] = clamp(parts[k] + amount * 0.7, 0, 1);
+      return;
+    }
+    // into car space: lz along the nose, lx toward the car's left (+x)
+    const fx = Math.sin(this.yaw);
+    const fz = Math.cos(this.yaw);
+    const lz = (dirX * fx + dirZ * fz) / len;
+    const lx = (dirX * fz - dirZ * fx) / len;
+    parts.front = clamp(parts.front + amount * Math.max(0, lz) * 1.6, 0, 1);
+    parts.rear = clamp(parts.rear + amount * Math.max(0, -lz) * 1.6, 0, 1);
+    for (const [k, [cx, cz]] of Object.entries(WHEEL_DIRS)) {
+      const w = Math.max(0, lx * cx * 0.8 + lz * cz * 0.45);
+      parts[k] = clamp(parts[k] + amount * w * 1.5, 0, 1);
+    }
+  }
+
+  /* What each damaged zone is doing to the car right now; used by the physics and the HUD. */
+  damageEffects() {
+    const on = this.damageEnabled;
+    const p = this.parts;
+    const front = on ? p.front : 0;
+    const rear = on ? p.rear : 0;
+    const fl = on ? p.fl : 0;
+    const fr = on ? p.fr : 0;
+    const rl = on ? p.rl : 0;
+    const rr = on ? p.rr : 0;
+    const frontWheel = Math.max(fl, fr);
+    const rearWheel = Math.max(rl, rr);
+    return {
+      // share of each trait kept
+      power: (1 - 0.4 * rear) * (1 - 0.3 * rearWheel) * (1 - 0.14 * front),
+      top: 1 - 0.24 * front - 0.08 * rear,
+      steer: 1 - 0.5 * frontWheel,       // steering lock left
+      steerRate: 1 - 0.65 * frontWheel,  // how fast the wheel turns
+      noseGrip: 1 - 0.3 * front - 0.25 * frontWheel,
+      tailGrip: 1 - 0.45 * rearWheel - 0.2 * rear,
+      // + steers toward the car's left (+x), the side of the bent wheel
+      pull: (fl - fr) * 0.11,
+      tailPull: (rl - rr) * 0.07,      // yaw rate, rad/s
+      shake: frontWheel * 0.07 + rearWheel * 0.03,
+    };
   }
 
   /* How far the body reaches sideways at this heading. */
@@ -153,7 +213,7 @@ export class CarPhysics {
       this.pitClock += dt;
       this.pitTimer = Math.max(0, PIT_SERVICE_TIME - this.pitClock);
       if (this.pitClock >= PIT_SERVICE_TIME) {
-        this.damage = 0;
+        this.clearDamage();
         this.servicing = false;
         this.pitDone = true;
         this.pitClock = 0;
@@ -169,9 +229,10 @@ export class CarPhysics {
     const drag = DRAG + (off ? 1.1 : 0);
     this.inPit = inPit;
     const dmg = this.damageEnabled ? this.damage : 0;
-    const powerMul = 1 - DAMAGE_POWER * dmg;
-    const topMul = 1 - DAMAGE_TOP * dmg;
-    const gripMul = 1 - DAMAGE_GRIP * dmg;
+    const fx = this.damageEffects();
+    const powerMul = (1 - DAMAGE_POWER * dmg) * fx.power;
+    const topMul = (1 - DAMAGE_TOP * dmg) * fx.top;
+    const gripMul = (1 - DAMAGE_GRIP * dmg) * Math.min(fx.noseGrip, 1 - (1 - fx.tailGrip) * 0.5);
 
     // engine, brake, reverse (wheels do nothing in the air)
     let drive = 0;
@@ -192,15 +253,21 @@ export class CarPhysics {
     const slipTarget = input.handbrake && Math.abs(vf) > 6 ? 1 : 0;
     this.slip += (slipTarget - this.slip) * Math.min(1, dt * (slipTarget ? 9 : 2.6));
 
-    // steering: quick to respond, a little less angle than before
-    this.steer += (input.steer - this.steer) * Math.min(1, dt * 24);
+    // steering: quick to respond, a little less angle than before; a bent front wheel
+    // turns slower, has less lock, pulls to its side and shakes at speed
+    this.steer += (input.steer - this.steer) * Math.min(1, dt * 24 * fx.steerRate);
     const speedNorm = Math.min(1, Math.abs(vf) / this.maxSpeed);
-    const steerAngle = this.steer * 0.35 * (1 - 0.45 * speedNorm);
+    this.wobble += dt * (4 + Math.abs(vf) * 0.35);
+    const shake = fx.shake * Math.min(1, Math.abs(vf) / 20) * Math.sin(this.wobble);
+    const pull = Math.abs(vf) > 2 ? fx.pull + shake : 0;
+    const steerAngle = (this.steer * fx.steer + pull) * 0.35 * (1 - 0.45 * speedNorm);
     let yawRate = (vf / WHEELBASE) * Math.tan(steerAngle);
     // a drift lets the tail swing round much faster than grip alone allows
     const maxYaw = (MAX_LAT_ACC * this.grip * gripMul * (1 + 1.1 * this.slip)) / Math.max(Math.abs(vf), 6);
     yawRate *= 1 + 1.1 * this.slip;
     yawRate = clamp(yawRate, -maxYaw, maxYaw);
+    // a dragging rear wheel yaws the car toward its side, more at speed
+    if (!air && fx.tailPull) yawRate += fx.tailPull * Math.min(1, Math.abs(vf) / 30) * Math.sign(vf);
     if (off) yawRate *= 0.8;
     if (air) yawRate *= 0.25;
     if (input.throttle && Math.abs(vf) < 8) yawRate *= 0.72;
@@ -214,7 +281,7 @@ export class CarPhysics {
     this.vel.z += fwdZ * along * dt;
 
     // lateral grip: near-instant on the road so the car goes where it points; low while drifting
-    const roadGrip = 46 + (3.2 - 46) * this.slip;
+    const roadGrip = (46 + (3.2 - 46) * this.slip) * fx.tailGrip;
     const grip = air ? 0 : off ? Math.min(roadGrip, 5.5) : roadGrip;
     const gripStep = Math.min(1, grip * dt);
     this.vel.x -= rightX * vl * gripStep;
@@ -268,7 +335,7 @@ export class CarPhysics {
         this.vel.multiplyScalar(0.62);
         this.collide = Math.min(0.45, 0.14 + outward * 0.022);
         this.events.hit = Math.max(this.events.hit, outward);
-        if (outward > 5) this.addDamage(clamp((outward - 4) * 0.012, 0.01, 0.32));
+        if (outward > 5) this.addDamage(clamp((outward - 4) * 0.012, 0.01, 0.32), n2.rx * side, n2.rz * side);
       }
       this.hint = n2.index;
       n2 = track.nearest(this.pos, this.hint);

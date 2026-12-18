@@ -424,7 +424,7 @@ function addWheels(ctx, specs, arches = true) {
       }
     }
     group.add(pivot);
-    wheels.push({ pivot, spin, front, r });
+    wheels.push({ pivot, spin, front, r, x, baseY: r, camber: 0, toe: 0, bend: 0 });
   }
   return wheels;
 }
@@ -591,6 +591,18 @@ function stick(ctx, hit, geo, mat, out = 0, spin = 0, shadow = false) {
   return mesh;
 }
 
+/* Low trim (skirts, splitters) stands upright: drop the tilt of a rounded lower body
+   from the normal so the part does not twist; (fx, fz) is the ray's outward fallback. */
+function levelHit(hit, fx, fz) {
+  if (!hit) return null;
+  hit.n.y = 0;
+  if (hit.n.lengthSq() < 0.04) hit.n.set(fx, 0, fz);
+  hit.n.normalize();
+  return hit;
+}
+const levelFront = (ctx, x, y) => levelHit(hitFront(ctx, x, y), 0, 1);
+const levelSide = (ctx, side, y, z) => levelHit(hitSide(ctx, side, y, z), side, 0);
+
 const plate = (w, h, d = 0.04, r = 0.015) => new RoundedBoxGeometry(w, h, d, 2, Math.min(r, w / 2.2, h / 2.2, d / 2.2));
 
 /* A round exhaust tip sticking out of the rear. */
@@ -692,7 +704,7 @@ function halfWidthAt(ctx, hitFn, y) {
 /* Shared road-car trim: splitter, skirts, diffuser, handles, lights, badges and plates. */
 function addRoadExtras(ctx, B) {
   const { group, m } = ctx;
-  const paintMat = B.flat ? m.paintFlat : m.paint;
+  const paintMat = m.paint;
   const cabFrontZ = B.cabin[B.cabin.length - 1].z;
   const doorZ = Math.min(cabFrontZ - 0.35, B.roof[1] + 0.35);
   const fHW = halfWidthAt(ctx, hitFront, 0.33);
@@ -704,15 +716,15 @@ function addRoadExtras(ctx, B) {
     group.add(fg);
     ctx.detach(fg, 0.46);
     const put = (mesh) => { if (mesh) fg.add(mesh); };
-    put(stick(ctx, hitFront(ctx, 0, 0.3), plate(fHW * 2, 0.035, 0.18, 0.012), m.carbon, 0.012));
+    put(stick(ctx, levelFront(ctx, 0, 0.3), plate(fHW * 2, 0.035, 0.18, 0.012), m.carbon, 0.012));
     for (const s of [1, -1]) {
-      put(stick(ctx, hitFront(ctx, s * (fHW - 0.06), 0.31), plate(0.045, 0.13, 0.26, 0.012), m.carbon, 0.01));
-      put(stick(ctx, hitFront(ctx, s * (fHW - 0.1), 0.43), plate(0.2, 0.022, 0.15, 0.01), m.carbon, 0.015, s * -0.18));
+      put(stick(ctx, levelFront(ctx, s * (fHW - 0.06), 0.31), plate(0.045, 0.13, 0.26, 0.012), m.carbon, 0.01));
+      put(stick(ctx, levelFront(ctx, s * (fHW - 0.1), 0.43), plate(0.2, 0.022, 0.15, 0.01), m.carbon, 0.015, s * -0.18));
     }
   }
   // carbon side skirts
   for (const s of [1, -1]) {
-    stick(ctx, hitSide(ctx, s, 0.3, 0), plate(1.8, 0.115, 0.055, 0.025), m.carbon, 0.0);
+    stick(ctx, levelSide(ctx, s, 0.3, 0), plate(1.8, 0.115, 0.055, 0.025), m.carbon, 0.0);
   }
   // door handles, side markers and a fuel flap
   for (const s of [1, -1]) {
@@ -753,7 +765,7 @@ function addRoadExtras(ctx, B) {
 
 function buildRoadCar(ctx, B) {
   const { group, m } = ctx;
-  const paintMat = B.flat ? m.paintFlat : m.paint;
+  const paintMat = m.paint;
   const keys = normKeys(B.body, B.bodyDef);
   const body = new THREE.Mesh(loft(keys, { ring: B.ring, steps: B.steps || 40 }), paintMat);
   body.castShadow = true;
@@ -761,7 +773,7 @@ function buildRoadCar(ctx, B) {
   group.add(body);
 
   const cabKeys = normKeys(B.cabin, B.cabinDef);
-  const cabin = new THREE.Mesh(loft(cabKeys, { ring: B.flat ? 12 : 24, steps: 30 }), B.flat ? m.tintFlat : m.tint);
+  const cabin = new THREE.Mesh(loft(cabKeys, { ring: 24, steps: 30 }), m.tint);
   cabin.castShadow = true;
   group.add(cabin);
   // painted roof skin over the top of the glasshouse
@@ -803,9 +815,10 @@ function buildRoadCar(ctx, B) {
 
 const BODIES = {
   toro: {
-    flat: true,
-    ring: 12,
-    bodyDef: { n: 7, top: 0.8, bot: 0.92, mid: 0.4 },
+    // smooth shading on a dense loft: crisp wedge lines without visible facets
+    ring: 40,
+    steps: 64,
+    bodyDef: { n: 5.5, top: 0.8, bot: 0.92, mid: 0.4 },
     body: [
       { z: -2.32, w: 0.8, y0: 0.34, y1: 0.86 },
       { z: -2.0, w: 0.95, y0: 0.27, y1: 0.96 },
@@ -840,7 +853,7 @@ const BODIES = {
         const bladeA = stick(ctx, hitFront(ctx, s * 0.5, 0.46), plate(0.16, 0.02, 0.04), m.drlMat, 0.012, s * 0.6);
         const bladeB = stick(ctx, hitFront(ctx, s * 0.62, 0.46), plate(0.16, 0.02, 0.04), m.drlMat, 0.012, s * -0.5);
         ctx.fpHide.push(lens, bladeA, bladeB);
-        stick(ctx, hitFront(ctx, s * 0.52, 0.36), plate(0.36, 0.12, 0.05), m.carbon, 0.0, s * -0.12);
+        stick(ctx, levelFront(ctx, s * 0.52, 0.36), plate(0.36, 0.12, 0.05), m.carbon, 0.0, s * -0.12);
         // big angular side intake behind the door
         stick(ctx, hitSide(ctx, s, 0.62, -0.7), plate(0.66, 0.26, 0.08, 0.02), m.carbon, 0.0, s * 0.18);
         stick(ctx, hitSide(ctx, s, 0.88, -1.15), plate(0.4, 0.05, 0.06), m.carbon, 0.0);
@@ -848,7 +861,7 @@ const BODIES = {
         stick(ctx, hitRear(ctx, s * 0.64, 0.8), plate(0.32, 0.04, 0.04), m.tailMat, 0.01, s * 0.35);
         stick(ctx, hitRear(ctx, s * 0.56, 0.72), plate(0.2, 0.035, 0.04), m.tailMat, 0.01, s * -0.5);
       }
-      stick(ctx, hitFront(ctx, 0, 0.34), plate(0.6, 0.08, 0.05), m.carbon, 0.0);
+      stick(ctx, levelFront(ctx, 0, 0.34), plate(0.6, 0.08, 0.05), m.carbon, 0.0);
       stick(ctx, hitRear(ctx, 0, 0.6), plate(1.2, 0.22, 0.05), m.carbon, 0.0);
       // hexagonal centre exhaust
       const hit = hitRear(ctx, 0, 0.5);
@@ -1767,12 +1780,7 @@ export function createCar(paintHex, options = {}) {
   const group = new THREE.Group();
   group.name = 'car';
   const m = makeMaterials(paintHex, opts);
-  // the faceted bodies share the paint colour through flat-shaded twins
-  m.paintFlat = m.paint.clone();
-  m.paintFlat.flatShading = true;
-  m.tintFlat = m.tint.clone();
-  m.tintFlat.flatShading = true;
-  const paints = [m.paint, m.paintFlat];
+  const paints = [m.paint];
 
   const add = (parent, geo, mat, x = 0, y = 0, z = 0, shadow = true) => {
     const mesh = new THREE.Mesh(geo, mat);
@@ -1820,10 +1828,22 @@ export function createCar(paintHex, options = {}) {
     if (!attr) continue;
     crumpleParts.push({ mesh, base: new Float32Array(attr.array) });
   }
-  let crumpledAt = -1;
-  const crumple = (d) => {
-    if (Math.abs(d - crumpledAt) < 0.01) return;
-    crumpledAt = d;
+  // how far a door or quarter caves in at z for a side crush level, before the ripple
+  const sideCave = (z, side) => {
+    if (side <= 0.3) return 0;
+    const len = bodyLen;
+    const g1 = Math.exp(-Math.pow((z - (box.max.z - len * 0.34)) / (len * 0.07), 2));
+    const g2 = Math.exp(-Math.pow((z - (box.min.z + len * 0.38)) / (len * 0.07), 2));
+    return (side - 0.3) * 0.15 * Math.max(g1, g2);
+  };
+  // z: { front, rear, left, right } crush per zone, 0..1 (+x is the car's left)
+  const crumpledAt = { front: -1, rear: -1, left: -1, right: -1 };
+  const crumple = (zc) => {
+    let moved = false;
+    for (const k in crumpledAt) if (Math.abs(zc[k] - crumpledAt[k]) >= 0.01) moved = true;
+    if (!moved) return;
+    Object.assign(crumpledAt, zc);
+    const d = Math.max(zc.front, zc.rear, zc.left, zc.right);
     const zMax = box.max.z;
     const zMin = box.min.z;
     const len = bodyLen;
@@ -1849,7 +1869,7 @@ export function createCar(paintHex, options = {}) {
         // nose folds back and buckles outward
         const wf = clamp01((z - fStart) / fSpan);
         if (wf > 0) {
-          const amt = (d - 0.03) * wf * wf;
+          const amt = (zc.front - 0.03) * wf * wf;
           if (amt > 0) {
             dz -= amt * len * 0.075 * (0.65 + 0.35 * bump);
             dx += sgn * amt * 0.085 * (0.35 + 0.65 * Math.abs(bump)) * (1 - wf * 0.45);
@@ -1859,25 +1879,18 @@ export function createCar(paintHex, options = {}) {
         // tail folds in
         const wr = clamp01((rStart - z) / rSpan);
         if (wr > 0) {
-          const amt = (d - 0.06) * wr * wr;
+          const amt = (zc.rear - 0.06) * wr * wr;
           if (amt > 0) {
             dz += amt * len * 0.05 * (0.65 + 0.35 * bump);
             dx += sgn * amt * 0.06 * (0.35 + 0.65 * Math.abs(bump));
             dy += amt * 0.045 * bump;
           }
         }
-        // doors and quarters cave in on heavy damage
-        if (d > 0.38) {
-          const sideAmt = (d - 0.38) * 0.13;
-          const zA = zMax - len * 0.34;
-          const zB = zMin + len * 0.38;
-          const g1 = Math.exp(-Math.pow((z - zA) / (len * 0.07), 2));
-          const g2 = Math.exp(-Math.pow((z - zB) / (len * 0.07), 2));
-          const g = Math.max(g1, g2);
-          if (g > 0.05) {
-            dx -= sgn * sideAmt * g * (0.55 + 0.45 * Math.abs(bump));
-            dy += sideAmt * 0.05 * g * bump;
-          }
+        // doors and quarters cave in on the side that took the hits
+        const cave = sideCave(z, sgn > 0 ? zc.left : zc.right);
+        if (cave > 0.001) {
+          dx -= sgn * cave * (0.55 + 0.45 * Math.abs(bump));
+          dy += cave * 0.05 * bump;
         }
         a[i] = x + dx; a[i + 1] = y + dy; a[i + 2] = z + dz;
       }
@@ -1907,25 +1920,39 @@ export function createCar(paintHex, options = {}) {
     polygonOffsetUnits: -4,
   });
   const dents = [];
-  const addPatch = (geo, mat, x, y, z, threshold) => {
+  // side: 1 or -1 for a patch on a flank (it follows that side's crush and cave-in)
+  const addPatch = (geo, mat, x, y, z, threshold, side = 0, rot = 0) => {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, y, z);
+    mesh.rotation.y = rot;
     mesh.visible = false;
     damageGroup.add(mesh);
-    dents.push({ mesh, threshold });
+    dents.push({ mesh, threshold, side, baseX: x });
+  };
+  // flank patches sit on the panel itself, not at the overall width (wheels and mirrors),
+  // turned to follow the panel as it curves in toward the nose and tail
+  const flank = (side, y, z, out) => {
+    const h = levelSide(ctx, side, y, z);
+    if (!h || h.glass) return { x: centerX + side * (bodyWid / 2 - 0.1), rot: 0 };
+    return { x: h.p.x + h.n.x * out, rot: Math.atan2(-h.n.z, h.n.x) };
   };
   for (const side of [1, -1]) {
     for (const [frac, t, hgt] of [[0.2, 0.18, 0.16], [0.45, 0.48, 0.24], [0.66, 0.76, 0.3]]) {
+      const y = box.min.y + bodyHgt * 0.46;
+      const z = frontZ - bodyLen * frac;
+      const f = flank(side, y, z, 0.004);
       addPatch(
         new THREE.BoxGeometry(0.03, bodyHgt * hgt, bodyLen * 0.13),
-        dentMat, centerX + side * (bodyWid / 2 + 0.008), box.min.y + bodyHgt * 0.46,
-        frontZ - bodyLen * frac, t,
+        dentMat, f.x, y, z, t, side, f.rot,
       );
     }
+    const sy = box.min.y + bodyHgt * 0.6;
+    // just behind the front arch, clear of the nose as it folds back
+    const sz = frontZ - bodyLen * 0.27;
+    const sf = flank(side, sy, sz, 0.002);
     addPatch(
-      new THREE.BoxGeometry(0.035, bodyHgt * 0.09, bodyLen * 0.16),
-      scratchMat, centerX + side * (bodyWid / 2 - 0.015), box.min.y + bodyHgt * 0.6,
-      frontZ - bodyLen * 0.1, side > 0 ? 0.26 : 0.5,
+      new THREE.BoxGeometry(0.035, bodyHgt * 0.09, bodyLen * 0.1),
+      scratchMat, sf.x, sy, sz, side > 0 ? 0.26 : 0.5, side, sf.rot,
     );
     addPatch(
       new THREE.BoxGeometry(0.02, 0.03, bodyLen * 0.12),
@@ -1963,9 +1990,21 @@ export function createCar(paintHex, options = {}) {
   smoke.visible = false;
   damageGroup.add(smoke);
 
-  // parts that can break off in a crash and tumble across the road
+  // parts that can break off in a crash and tumble across the road; each belongs to the
+  // zone it sits in, so a rear hit takes the wing and a side swipe takes the mirror
+  const _pb = new THREE.Box3();
+  const _pc = new THREE.Vector3();
+  const zoneOf = (obj) => {
+    _pb.setFromObject(obj);
+    if (_pb.isEmpty()) return 'any';
+    _pb.getCenter(_pc);
+    if (_pc.z > box.max.z - bodyLen * 0.3) return 'front';
+    if (_pc.z < box.min.z + bodyLen * 0.3) return 'rear';
+    if (Math.abs(_pc.x - centerX) > 0.3) return _pc.x > centerX ? 'left' : 'right';
+    return 'any';
+  };
   const parts = (ctx.detachables || []).map(({ obj, threshold }) => ({
-    obj, threshold, detached: false, resting: false,
+    obj, threshold, zone: zoneOf(obj), detached: false, resting: false,
     home: obj.parent, homePos: obj.position.clone(), homeQuat: obj.quaternion.clone(),
     wpos: new THREE.Vector3(), wquat: new THREE.Quaternion(),
     vel: new THREE.Vector3(), ang: new THREE.Vector3(),
@@ -2016,7 +2055,9 @@ export function createCar(paintHex, options = {}) {
     state.speed = speed;
     for (const w of wheels) {
       w.spin.rotation.x += (speed * dt) / w.r;
-      if (w.front) w.pivot.rotation.y = steer * 0.34;
+      // a bent wheel sits cambered and toed out, and wobbles as it turns
+      w.pivot.rotation.y = (w.front ? steer * 0.34 : 0) + w.toe;
+      w.pivot.rotation.z = w.camber + (w.bend ? Math.sin(w.spin.rotation.x) * w.bend * 0.05 : 0);
     }
     if (ctx.steeringWheel) ctx.steeringWheel.rotation.z = -steer * 1.35;
     tailMat.emissiveIntensity = state.brake ? 4.2 : (state.night ? 2.0 : 0.9);
@@ -2077,15 +2118,44 @@ export function createCar(paintHex, options = {}) {
     }
   }
 
-  function setDamage(level) {
+  /* level: overall 0..1. zones: optional { front, rear, fl, fr, rl, rr } from the physics;
+     without it (rivals) the damage spreads evenly over the car. */
+  function setDamage(level, zones = null) {
     const d = Math.max(0, Math.min(1, Number(level) || 0));
-    const prev = state.damage;
     state.damage = d;
-    if (Math.abs(d - prev) > 1e-4) crumple(d);
+    const zv = (k) => (zones && d > 0.001 ? Math.max(0, Math.min(1, Number(zones[k]) || 0)) : 0);
+    const fl = zv('fl'), fr = zv('fr'), rl = zv('rl'), rr = zv('rr');
+    const z = zones && d > 0.001
+      ? {
+        front: Math.max(zv('front'), 0.5 * Math.max(fl, fr)),
+        rear: Math.max(zv('rear'), 0.5 * Math.max(rl, rr)),
+        left: Math.max(fl, rl),
+        right: Math.max(fr, rr),
+      }
+      : { front: d, rear: d, left: d, right: d };
+    crumple(z);
+    for (const w of wheels) {
+      const v = zones ? (w.front ? (w.x > 0 ? fl : fr) : (w.x > 0 ? rl : rr)) : Math.max(0, d - 0.5) * 0.6;
+      const side = w.x > 0 ? 1 : -1;
+      w.camber = side * v * 0.26;
+      w.toe = side * v * (w.front ? 0.2 : -0.12);
+      w.bend = v;
+      w.pivot.position.y = w.baseY - v * 0.06;
+    }
     if (d <= 0.001) restoreParts();
-    for (const part of parts) if (d >= part.threshold && !part.detached) breakOff(part);
-    for (const dent of dents) dent.mesh.visible = dent.threshold <= d + 1e-4;
-    smoke.visible = d > 0.42;
+    const zoneLevel = (zone) => (zone === 'any' ? d : z[zone]);
+    for (const part of parts) {
+      if (part.detached) continue;
+      const hit = zones ? zoneLevel(part.zone) >= part.threshold || d >= part.threshold + 0.3 : d >= part.threshold;
+      if (hit) breakOff(part);
+    }
+    for (const dent of dents) {
+      const crush = dent.side ? (dent.side > 0 ? z.left : z.right) : d;
+      dent.mesh.visible = dent.threshold <= crush + 1e-4 && d > 0.001;
+      if (dent.side) dent.mesh.position.x = dent.baseX - dent.side * sideCave(dent.mesh.position.z, crush) * 0.8;
+    }
+    // a crushed nose cooks the radiator
+    smoke.visible = zones ? z.front > 0.38 || d > 0.6 : d > 0.42;
     if (!smoke.visible) for (const p of smokePuffs) p.mesh.visible = false;
     for (const p of paints) {
       p.roughness = 0.16 + d * 0.5;

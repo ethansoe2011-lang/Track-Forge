@@ -486,6 +486,24 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
   white-space: nowrap;
 }
 
+.damage-report {
+  position: absolute;
+  right: 18px;
+  bottom: 250px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: rgba(24, 10, 10, 0.66);
+  border-left: 3px solid #ff5a3c;
+  color: #ffd2c6;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.7;
+  white-space: pre;
+  text-align: right;
+  pointer-events: none;
+}
+
 .pit-status.repairing {
   border-color: rgba(60, 230, 140, 0.65);
   color: #b8ffd8;

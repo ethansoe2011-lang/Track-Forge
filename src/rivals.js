@@ -318,7 +318,7 @@ export class RivalField {
             r.contact = 0.4;
             phys.collide = Math.max(phys.collide, Math.min(0.42, 0.18 + closing * 0.015));
             phys.events.hit = Math.max(phys.events.hit, 6 + closing * 0.5);
-            phys.addDamage(clamp(0.05 + closing * 0.007, 0.05, 0.22));
+            phys.addDamage(clamp(0.05 + closing * 0.007, 0.05, 0.22), -nx, -nz);
             if (this.damageEnabled) r.damage = Math.min(1, r.damage + 0.07);
           }
           hit = true;
