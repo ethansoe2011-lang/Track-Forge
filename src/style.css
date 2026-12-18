@@ -440,6 +440,34 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
   vertical-align: -1px;
 }
 
+.lights-btn {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.62);
+  font: inherit;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.lights-btn b { color: rgba(255, 255, 255, 0.45); }
+
+.lights-btn.is-on {
+  border-color: rgba(120, 180, 255, 0.7);
+  background: rgba(58, 139, 255, 0.16);
+  color: #d6e8ff;
+}
+
+.lights-btn.is-on b { color: #8fc0ff; }
+
 .controls {
   position: absolute;
   left: 26px;

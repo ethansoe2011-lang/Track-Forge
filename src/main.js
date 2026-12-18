@@ -94,6 +94,7 @@ const btnCreateParty = $('btnCreateParty');
 const btnJoinParty = $('btnJoinParty');
 const partyHudEl = $('partyHud');
 const camModeEl = $('camMode');
+const lightsBtn = $('btnLights');
 const damageSeg = $('damageSeg');
 const damageHint = $('damageHint');
 const damagePctEl = $('damagePct');
@@ -136,6 +137,8 @@ const CAR_GAP = 2.0;
 // the community track being raced, if any: { id, name }
 let raceSource = null;
 let cameraMode = 'chase';
+let headlights = false;
+try { headlights = localStorage.getItem('apex-headlights') === 'on'; } catch { /* noop */ }
 let authMode = 'login';
 const remoteCars = new Map();
 
@@ -1388,10 +1391,12 @@ function setupWorld() {
   track.setEnvironment(environment);
 
   const car = createCar(paint, carConfig);
-  car.setFirstPerson(cameraMode === 'first');
   stage.scene.add(car.group);
+  applyCameraToCar(car);
   const night = isNightEnv(environment);
   car.setNight(night);
+  car.addLampLights();
+  car.setHeadlights(headlights);
 
   const phys = new CarPhysics(track, bodySpec(carConfig.body));
   phys.setDamageEnabled(collisionDamage);
@@ -1412,7 +1417,10 @@ function setupWorld() {
   const rivals = new RivalField(track, rivalCar, paint, aiEnabled ? 4 : 0, difficulty);
   rivals.damageEnabled = collisionDamage;
   stage.scene.add(rivals.group);
-  rivals.rivals.forEach((r) => r.car.setNight(night));
+  rivals.rivals.forEach((r) => {
+    r.car.setNight(night);
+    r.car.setHeadlights(headlights);
+  });
 
   race.track = track;
   race.car = car;
@@ -1691,6 +1699,9 @@ window.addEventListener('keydown', (e) => {
     && ['countdown', 'race', 'done', 'paused'].includes(race.mode)) {
     toggleCamera();
   }
+  if (e.code === 'KeyL' && race.track && ['countdown', 'race', 'done', 'paused'].includes(race.mode)) {
+    applyHeadlights(!headlights, true);
+  }
   if (e.code === 'Escape') handleEscape();
 });
 
@@ -1960,13 +1971,43 @@ document.addEventListener('click', (e) => {
 
 /* ── Camera toggle ───────────────────────────────────────── */
 
-function toggleCamera() {
-  cameraMode = cameraMode === 'chase' ? 'first' : 'chase';
-  if (race.car) race.car.setFirstPerson(cameraMode === 'first');
-  camModeEl.textContent = cameraMode === 'chase' ? 'CHASE' : 'FIRST';
-  if (race.mode === 'paused') updateCamera(0.016);
-  showToast(cameraMode === 'chase' ? 'CHASE CAM' : 'FIRST PERSON', true, 900);
+const CAMERA_MODES = ['chase', 'first', 'cockpit'];
+const CAMERA_LABELS = { chase: 'CHASE', first: 'HOOD', cockpit: 'COCKPIT' };
+
+/* Hood and cockpit views hide parts of the car that would block the view. */
+function applyCameraToCar(car) {
+  const cockpit = cameraMode === 'cockpit';
+  // the formula's helmet and halo sit right where the driver's eyes are
+  car.setFirstPerson(cameraMode === 'first' || (cockpit && car.bodyId === 'formula'));
+  race.cockpitEye = car.setCockpit(cockpit);
 }
+
+function toggleCamera() {
+  cameraMode = CAMERA_MODES[(CAMERA_MODES.indexOf(cameraMode) + 1) % CAMERA_MODES.length];
+  if (race.car) applyCameraToCar(race.car);
+  camModeEl.textContent = CAMERA_LABELS[cameraMode];
+  if (race.mode === 'paused') updateCamera(0.016);
+  showToast(`${CAMERA_LABELS[cameraMode]} CAM`, true, 900);
+}
+
+/* ── Headlights ──────────────────────────────────────────── */
+
+function applyHeadlights(on, announce = false) {
+  headlights = !!on;
+  try { localStorage.setItem('apex-headlights', headlights ? 'on' : 'off'); } catch { /* noop */ }
+  lightsBtn.classList.toggle('is-on', headlights);
+  lightsBtn.setAttribute('aria-pressed', String(headlights));
+  lightsBtn.querySelector('b').textContent = headlights ? 'ON' : 'OFF';
+  if (race.car) race.car.setHeadlights(headlights);
+  if (race.rivals) race.rivals.rivals.forEach((r) => r.car.setHeadlights(headlights));
+  if (announce) showToast(headlights ? 'HEADLIGHTS ON' : 'HEADLIGHTS OFF', true, 800);
+}
+
+lightsBtn.addEventListener('click', () => {
+  applyHeadlights(!headlights, true);
+  // keep Space (drift) from pressing the button again
+  lightsBtn.blur();
+});
 
 /* ── Co-op party: login, lobby and remote cars ───────────── */
 
@@ -2309,6 +2350,7 @@ function handlePartyState(state) {
     brake: !!state.brake,
     damage: clamp(Number(state.damage) || 0, 0, 1),
     parts: readDamageParts(state.parts),
+    lights: !!state.lights,
     q,
   };
 }
@@ -2330,6 +2372,10 @@ function updateRemoteCars(dt) {
     rc.car.update(dt, t.speed, t.steer);
     rc.car.setBrake(t.brake);
     rc.car.setDamage(collisionDamage ? t.damage : 0, collisionDamage ? t.parts : null);
+    if (rc.lights !== t.lights) {
+      rc.lights = t.lights;
+      rc.car.setHeadlights(t.lights);
+    }
   }
 }
 
@@ -2465,7 +2511,7 @@ function updateCamera(dt) {
   if (race.lookBack && race.car) {
     updateChase(dt, phys, fwdX, fwdZ);
     race.car.group.updateMatrixWorld(true);
-    if (cameraMode === 'first') {
+    if (cameraMode !== 'chase') {
       // a rear camera just behind the tail, like a mirror view
       fpPos.set(0, 1.35, -2.9);
       fpLook.set(-phys.steer * 1.2, 1.0, -20);
@@ -2479,6 +2525,28 @@ function updateCamera(dt) {
     cam.position.copy(fpPos);
     cam.lookAt(fpLook);
     cam.fov += (66 - cam.fov) * Math.min(1, dt * 6);
+    cam.updateProjectionMatrix();
+    return;
+  }
+
+  if (cameraMode === 'cockpit' && race.car && race.cockpitEye) {
+    updateChase(dt, phys, fwdX, fwdZ);
+    // in the driver's seat: behind the wheel and the windshield, glancing into turns
+    race.car.group.updateMatrixWorld(true);
+    const eye = race.cockpitEye;
+    fpPos.copy(eye);
+    race.car.group.localToWorld(fpPos);
+    fpLook.set(eye.x + phys.steer * 0.9, eye.y - 0.3, eye.z + 12);
+    race.car.group.localToWorld(fpLook);
+    cam.position.copy(fpPos);
+    if (phys.collide > 0) {
+      const shake = phys.collide * 0.5;
+      cam.position.x += (Math.random() - 0.5) * shake;
+      cam.position.y += (Math.random() - 0.5) * shake * 0.6;
+    }
+    cam.lookAt(fpLook);
+    const fovTarget = 70 + Math.min(8, phys.speed * 0.08);
+    cam.fov += (fovTarget - cam.fov) * Math.min(1, dt * 5);
     cam.updateProjectionMatrix();
     return;
   }
@@ -2534,7 +2602,12 @@ function updateChase(dt, phys, fwdX, fwdZ) {
   let desiredZ = phys.pos.z - fwdZ * behind + phys.vel.z * 0.09;
   const under = race.track.nearest(new THREE.Vector3(desiredX, 0, desiredZ), phys.info.index);
   // keep the chase camera inside the barriers so walls and buildings never come between it and the car
-  const camLat = race.track.limit - 0.6;
+  let camLat = race.track.limit - 0.6;
+  const camPit = race.track.pitInfoAt(under.s);
+  if (camPit.active && Math.sign(under.lateral) === race.track.pitSide) {
+    // in the pit lane the camera follows the car past the pit wall
+    camLat = Math.max(camLat, camPit.outer - 0.3);
+  }
   if (Math.abs(under.lateral) > camLat) {
     const pull = Math.abs(under.lateral) - camLat;
     const side = Math.sign(under.lateral);
@@ -2588,6 +2661,17 @@ function updateHud() {
     : clamp((gearIndex + within) / 6, 0, 1);
   drawGauge(frac, kmh);
   drawMinimap();
+  if (cameraMode === 'cockpit' && race.car) {
+    race.car.updateCockpit({
+      steer: phys.steer,
+      kmh,
+      gear,
+      rpm: reversed ? Math.min(1, kmh / 60) : kmh > 2 ? clamp(within, 0.08, 1) : 0.06,
+      damage: collisionDamage ? phys.damage : 0,
+      lights: headlights,
+      pit: phys.inPit,
+    });
+  }
 
   offTrackEl.classList.toggle('show', phys.offTrack && race.mode === 'race');
   damagePctEl.textContent = `${Math.round((collisionDamage ? phys.damage : 0) * 100)}%`;
@@ -2813,6 +2897,7 @@ function update(dt) {
         body: carConfig.body,
         damage: race.phys.damage,
         parts: race.phys.parts,
+        lights: headlights,
       });
     }
     updateRemoteCars(dt);
@@ -2858,6 +2943,7 @@ applyDifficulty(difficulty);
 applyEnvironment(environment);
 applyScenery(scenery);
 applyCollisionDamage(collisionDamage);
+applyHeadlights(headlights);
 applySound(soundOn, volume);
 syncBoardPaint();
 party.restoreSession();

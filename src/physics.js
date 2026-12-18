@@ -66,6 +66,7 @@ export class CarPhysics {
     this.pitClock = 0;      // seconds spent in the current pit stop
     this.pitTimer = 0;      // seconds left in the current pit stop
     this.pitDone = false;   // repair finished; drive away
+    this.pitWallSide = 0;   // side of the pit wall last frame: -1 track, 1 pit lane, 0 clear of it
     // one-frame events for sound and effects; read and cleared by the game loop
     this.events = { hit: 0, land: 0, boost: false, takeoff: false };
     this.info = track.nearest(new THREE.Vector3(track.samples[0].p.x, 0, track.samples[0].p.z));
@@ -104,6 +105,7 @@ export class CarPhysics {
     this.pitClock = 0;
     this.pitTimer = 0;
     this.pitDone = false;
+    this.pitWallSide = 0;
     this.info = track.nearest(this.pos, idx);
   }
 
@@ -161,8 +163,9 @@ export class CarPhysics {
       steerRate: 1 - 0.65 * frontWheel,  // how fast the wheel turns
       noseGrip: 1 - 0.3 * front - 0.25 * frontWheel,
       tailGrip: 1 - 0.45 * rearWheel - 0.2 * rear,
-      // + steers toward the car's left (+x), the side of the bent wheel
-      pull: (fl - fr) * 0.11,
+      // + steers toward the car's left (+x), the side of the bent wheel; grows with the
+      // square of the damage so a knock is manageable and a wrecked wheel fights the driver
+      pull: (fl * fl - fr * fr) * 0.06,
       tailPull: (rl - rr) * 0.07,      // yaw rate, rad/s
       shake: frontWheel * 0.07 + rearWheel * 0.03,
     };
@@ -339,6 +342,66 @@ export class CarPhysics {
       }
       this.hint = n2.index;
       n2 = track.nearest(this.pos, this.hint);
+    }
+
+    // pit wall between the track and the pit lane: the car stays on the side it was on
+    // last frame, so even a fast car cannot pass through it
+    const wallSpan = track.pitWallSpan(n2.s, HALF_LENGTH);
+    if (wallSpan) {
+      const pitSide = track.pitSide;
+      const l = n2.lateral * pitSide;
+      const reachW = this.bodyReach(n2);
+      const mid = (track.pitWallIn + track.pitWallOut) / 2;
+      const halfThick = (track.pitWallOut - track.pitWallIn) / 2;
+      let wallSide = this.pitWallSide;
+      // just arrived beside the wall (or was moved far across it): take the nearer side
+      if (!wallSide || (wallSide < 0 ? l > track.pitWallOut + 2.5 : l < track.pitWallIn - 2.5)) {
+        wallSide = l < mid ? -1 : 1;
+      }
+      if (!this.pitWallSide && Math.abs(l - mid) < halfThick + reachW * 0.5) {
+        // nose first into a blunt end of the wall: back the car out of it
+        const atStart = wallSpan.fromStart < wallSpan.toEnd;
+        const back = atStart ? -(wallSpan.fromStart + HALF_LENGTH) : wallSpan.toEnd + HALF_LENGTH;
+        this.pos.x += n2.tx * back;
+        this.pos.z += n2.tz * back;
+        const dx = n2.tx * (atStart ? 1 : -1);
+        const dz = n2.tz * (atStart ? 1 : -1);
+        const into = this.vel.x * dx + this.vel.z * dz;
+        if (into > 0) {
+          this.vel.x -= dx * into;
+          this.vel.z -= dz * into;
+          this.vel.multiplyScalar(0.62);
+          this.collide = Math.min(0.45, 0.14 + into * 0.022);
+          this.events.hit = Math.max(this.events.hit, into);
+          if (into > 5) this.addDamage(clamp((into - 4) * 0.012, 0.01, 0.32), dx, dz);
+        }
+        wallSide = 0;
+        this.hint = n2.index;
+        n2 = track.nearest(this.pos, this.hint);
+      } else {
+        const lim = wallSide < 0 ? track.pitWallIn - reachW : track.pitWallOut + reachW;
+        if (wallSide < 0 ? l > lim : l < lim) {
+          this.pos.x = n2.x + n2.rx * lim * pitSide;
+          this.pos.z = n2.z + n2.rz * lim * pitSide;
+          // world direction from the car toward the wall
+          const dx = -n2.rx * pitSide * wallSide;
+          const dz = -n2.rz * pitSide * wallSide;
+          const into = this.vel.x * dx + this.vel.z * dz;
+          if (into > 0) {
+            this.vel.x -= dx * into;
+            this.vel.z -= dz * into;
+            this.vel.multiplyScalar(0.62);
+            this.collide = Math.min(0.45, 0.14 + into * 0.022);
+            this.events.hit = Math.max(this.events.hit, into);
+            if (into > 5) this.addDamage(clamp((into - 4) * 0.012, 0.01, 0.32), dx, dz);
+          }
+          this.hint = n2.index;
+          n2 = track.nearest(this.pos, this.hint);
+        }
+      }
+      this.pitWallSide = wallSide;
+    } else {
+      this.pitWallSide = 0;
     }
 
     // ride the surface, or fly after leaving a ramp lip

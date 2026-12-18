@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildCockpit } from './cockpit.js';
 
 const glassTint = 0x0c151d;
 
@@ -183,6 +184,26 @@ function plateTexture() {
   return tex;
 }
 
+/* Burnt titanium on exhaust tips: polished at the outlet, blue and violet further in. */
+function heatTexture() {
+  if (_tex.heat) return _tex.heat;
+  const c = document.createElement('canvas');
+  c.width = 4; c.height = 64;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 64);
+  grd.addColorStop(0, '#d9d4c8');
+  grd.addColorStop(0.18, '#c9a25a');
+  grd.addColorStop(0.42, '#8a4f7c');
+  grd.addColorStop(0.68, '#3c4f9c');
+  grd.addColorStop(1, '#2a3550');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 4, 64);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _tex.heat = tex;
+  return tex;
+}
+
 /* A quad from four corner points (bottom-left, bottom-right, top-right, top-left). */
 function quadGeometry(a, b, c, d) {
   const geo = new THREE.BufferGeometry();
@@ -208,6 +229,9 @@ function beamBetween(group, from, to, radius, mat, sides = 8) {
 }
 
 /* ── Materials shared by every body ──────────────────────── */
+
+// pulls a surface-hugging part a little toward the camera so it never flickers into the paint
+const lift = (k) => ({ polygonOffset: true, polygonOffsetFactor: -k, polygonOffsetUnits: -k });
 
 function makeMaterials(paintHex, opts) {
   const rim = RIM_COLORS[opts.rim] || RIM_COLORS.silver;
@@ -275,14 +299,23 @@ function makeMaterials(paintHex, opts) {
     rimMat: new THREE.MeshStandardMaterial({ ...rim, envMapIntensity: 1.3 }),
     rimDark: new THREE.MeshStandardMaterial({ color: 0x1c1f22, metalness: 0.9, roughness: 0.32 }),
     discMat: new THREE.MeshStandardMaterial({ map: discTexture(), color: 0xffffff, metalness: 0.9, roughness: 0.38 }),
-    amberMat: new THREE.MeshStandardMaterial({ color: 0xd98a1c, emissive: 0x7a4300, emissiveIntensity: 0.7, roughness: 0.3, metalness: 0.1 }),
+    amberMat: new THREE.MeshStandardMaterial({
+      color: 0xd98a1c, emissive: 0x7a4300, emissiveIntensity: 0.7, roughness: 0.3, metalness: 0.1, ...lift(1),
+    }),
+    // gloss black trim, panel gaps and dark lamp reflectors laid on the paint
+    trim: new THREE.MeshStandardMaterial({ color: 0x0c0d0f, metalness: 0.55, roughness: 0.22, envMapIntensity: 1.2, ...lift(2) }),
+    gap: new THREE.MeshStandardMaterial({ color: 0x060607, metalness: 0.1, roughness: 0.85, ...lift(3) }),
+    lens: new THREE.MeshStandardMaterial({ color: 0x23272d, metalness: 0.95, roughness: 0.14, envMapIntensity: 1.6, ...lift(2) }),
+    chromeTrim: new THREE.MeshStandardMaterial({ color: 0xc9ced3, metalness: 1, roughness: 0.14, envMapIntensity: 1.5, ...lift(2) }),
+    heat: new THREE.MeshStandardMaterial({ map: heatTexture(), metalness: 0.95, roughness: 0.26, side: THREE.DoubleSide }),
+    badge: new THREE.MeshStandardMaterial({ color: 0xf2c200, metalness: 0.3, roughness: 0.3, ...lift(3) }),
     caliperMat: new THREE.MeshStandardMaterial({ color: 0xd8421a, metalness: 0.45, roughness: 0.4 }),
     headMat: new THREE.MeshStandardMaterial({
-      color: 0xf5f9ff, emissive: 0xfff1d8, emissiveIntensity: 2.8, roughness: 0.16, metalness: 0.25,
+      color: 0xf5f9ff, emissive: 0xfff1d8, emissiveIntensity: 2.8, roughness: 0.16, metalness: 0.25, ...lift(1),
     }),
-    drlMat: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xcfe4ff, emissiveIntensity: 2.2, roughness: 0.2 }),
+    drlMat: new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xcfe4ff, emissiveIntensity: 2.2, roughness: 0.2, ...lift(4) }),
     tailMat: new THREE.MeshStandardMaterial({
-      color: 0x3a0505, emissive: 0xff1608, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.15,
+      color: 0x3a0505, emissive: 0xff1608, emissiveIntensity: 0.9, roughness: 0.3, metalness: 0.15, ...lift(4),
     }),
     alcantara: new THREE.MeshStandardMaterial({ color: 0x17191c, roughness: 0.96, metalness: 0.02 }),
     screenMat: new THREE.MeshStandardMaterial({
@@ -576,19 +609,26 @@ const hitSide = (ctx, side, y, z) => hitShell(ctx, side * 3, y, z, -side, 0, 0);
 function stick(ctx, hit, geo, mat, out = 0, spin = 0, shadow = false) {
   if (!hit) return null;
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.copy(hit.p).addScaledVector(hit.n, out);
-  if (Math.abs(hit.n.y) > 0.8) {
-    // on a bonnet or roof lookAt has no sideways reference; turn local z onto the normal
-    // directly, so local x runs across the car and local y along it
-    mesh.quaternion.setFromUnitVectors(_z, hit.n);
-  } else {
-    _o.copy(mesh.position).add(hit.n);
-    mesh.lookAt(_o);
-  }
-  if (spin) mesh.rotateZ(spin);
+  orient(mesh, hit, out, spin);
   mesh.castShadow = shadow;
   ctx.group.add(mesh);
   return mesh;
+}
+
+/* Sit an object on a hit with its local z along the surface normal. */
+function orient(obj, hit, out = 0, spin = 0) {
+  obj.position.copy(hit.p).addScaledVector(hit.n, out);
+  obj.rotation.set(0, 0, 0);
+  obj.scale.set(1, 1, 1);
+  if (Math.abs(hit.n.y) > 0.8) {
+    // on a bonnet or roof lookAt has no sideways reference; turn local z onto the normal
+    // directly, so local x runs across the car and local y along it
+    obj.quaternion.setFromUnitVectors(_z, hit.n);
+  } else {
+    _o.copy(obj.position).add(hit.n);
+    obj.lookAt(_o);
+  }
+  if (spin) obj.rotateZ(spin);
 }
 
 /* Low trim (skirts, splitters) stands upright: drop the tilt of a rounded lower body
@@ -605,18 +645,310 @@ const levelSide = (ctx, side, y, z) => levelHit(hitSide(ctx, side, y, z), side, 
 
 const plate = (w, h, d = 0.04, r = 0.015) => new RoundedBoxGeometry(w, h, d, 2, Math.min(r, w / 2.2, h / 2.2, d / 2.2));
 
-/* A round exhaust tip sticking out of the rear. */
-function exhaust(ctx, x, y, radius = 0.06, square = false) {
-  const hit = hitRear(ctx, x, y);
-  if (!hit) return;
-  const outer = square ? plate(radius * 2.2, radius * 1.5, 0.16, 0.02) : new THREE.CylinderGeometry(radius, radius * 1.1, 0.16, 18);
-  if (!square) outer.rotateX(Math.PI / 2);
-  stick(ctx, hit, outer, ctx.m.rimDark, 0.02);
-  const inner = square ? plate(radius * 1.8, radius * 1.1, 0.17, 0.015) : new THREE.CylinderGeometry(radius * 0.78, radius * 0.78, 0.17, 16);
-  if (!square) inner.rotateX(Math.PI / 2);
-  stick(ctx, hit, inner, ctx.m.carbon, 0.025);
+// a small chamfered block: far fewer triangles than plate() for little trim parts
+const chip = (w, h, d = 0.03, r = 0.006) => new RoundedBoxGeometry(w, h, d, 1, Math.min(r, w / 2.2, h / 2.2, d / 2.2));
+
+/* ── Detail kit: small parts merged into one mesh per material ── */
+
+const _km = new THREE.Object3D();
+const _ka = new THREE.Vector3();
+const _kb = new THREE.Vector3();
+const _kc = new THREE.Vector3();
+
+/* Collects detail parts in car space and merges them per material on flush, so dozens
+   of vents, lenses and seams cost a handful of draw calls. */
+function makeKit() {
+  const bins = new Map();
+  const kit = {
+    put(geo, mat, matrix = null) {
+      let g = geo.clone();
+      for (const name of Object.keys(g.attributes)) {
+        if (name !== 'position' && name !== 'normal' && name !== 'uv') g.deleteAttribute(name);
+      }
+      if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.uv) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+      if (matrix) g.applyMatrix4(matrix);
+      if (!bins.has(mat)) bins.set(mat, []);
+      bins.get(mat).push(g);
+      return kit;
+    },
+    // like stick(): local z points out of the surface at the hit
+    stick(hit, geo, mat, out = 0, spin = 0) {
+      if (!hit) return false;
+      orient(_km, hit, out, spin);
+      _km.updateMatrix();
+      kit.put(geo, mat, _km.matrix);
+      return true;
+    },
+    at(geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
+      _km.position.set(x, y, z);
+      _km.rotation.set(rx, ry, rz);
+      _km.scale.set(1, 1, 1);
+      _km.updateMatrix();
+      return kit.put(geo, mat, _km.matrix);
+    },
+    // a round bar between two points
+    beam(from, to, radius, mat, sides = 6) {
+      _ka.subVectors(to, from);
+      const geo = new THREE.CylinderGeometry(radius, radius, _ka.length(), sides);
+      _km.position.copy(from).addScaledVector(_ka, 0.5);
+      _km.quaternion.setFromUnitVectors(_kb.set(0, 1, 0), _ka.normalize());
+      _km.scale.set(1, 1, 1);
+      _km.updateMatrix();
+      return kit.put(geo, mat, _km.matrix);
+    },
+    // one mesh per material; each is centred on its parts so lamp positions read true
+    flush(parent, shadow = true) {
+      const meshes = [];
+      for (const [mat, list] of bins) {
+        const geo = list.length === 1 ? list[0] : mergeGeometries(list, false);
+        if (!geo) continue;
+        geo.computeBoundingBox();
+        geo.boundingBox.getCenter(_kc);
+        geo.translate(-_kc.x, -_kc.y, -_kc.z);
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.position.copy(_kc);
+        mesh.castShadow = shadow;
+        parent.add(mesh);
+        meshes.push(mesh);
+      }
+      bins.clear();
+      return meshes;
+    },
+  };
+  return kit;
 }
 
+/* Flip a built surface's triangles if they face into the body. */
+function faceOut(idx, pos, normalHint) {
+  if (idx.length < 3) return idx;
+  const v = (i) => new THREE.Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+  let score = 0;
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = v(idx[t]);
+    const n = new THREE.Vector3().crossVectors(v(idx[t + 1]).sub(a), v(idx[t + 2]).sub(a));
+    score += n.dot(normalHint);
+  }
+  if (score >= 0) return idx;
+  const out = [];
+  for (let t = 0; t < idx.length; t += 3) out.push(idx[t], idx[t + 2], idx[t + 1]);
+  return out;
+}
+
+const surfGeo = (pos, uv, idx, hint) => {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(faceOut(idx, pos, hint));
+  geo.computeVertexNormals();
+  return geo;
+};
+
+/* Ray helpers by face: (a, b) are the two coordinates across that face. Glass is skipped. */
+const onFront = (ctx) => (x, y) => solid(hitFront(ctx, x, y));
+const onRear = (ctx) => (x, y) => solid(hitRear(ctx, x, y));
+const onTop = (ctx) => (x, z) => solid(hitTop(ctx, x, z));
+const onSide = (ctx, s) => (y, z) => solid(hitSide(ctx, s, y, z));
+const solid = (h) => (h && !h.glass ? h : null);
+
+/* A patch laid over the shell: quad corners [a, b] in the face's coordinates, sampled
+   nu x nv. bulge(u, v) adds height, for domes and raised lamp lenses. */
+function patch(kit, project, quad, mat, { nu = 8, nv = 3, lift = 0.004, bulge = null, tex = 0.25 } = {}) {
+  const [A, B, C, D] = quad;
+  const pos = [];
+  const uv = [];
+  const ok = [];
+  const hint = new THREE.Vector3();
+  let span = 0;
+  for (let j = 0; j <= nv; j++) {
+    for (let i = 0; i <= nu; i++) {
+      const u = i / nu;
+      const v = j / nv;
+      const a = (1 - v) * ((1 - u) * A[0] + u * B[0]) + v * ((1 - u) * D[0] + u * C[0]);
+      const b = (1 - v) * ((1 - u) * A[1] + u * B[1]) + v * ((1 - u) * D[1] + u * C[1]);
+      const h = project(a, b);
+      ok.push(!!h);
+      if (h) {
+        const off = lift + (bulge ? bulge(u, v) : 0);
+        pos.push(h.p.x + h.n.x * off, h.p.y + h.n.y * off, h.p.z + h.n.z * off);
+        hint.add(h.n);
+      } else pos.push(0, 0, 0);
+      span = Math.max(span, Math.hypot(B[0] - A[0], B[1] - A[1]), Math.hypot(D[0] - A[0], D[1] - A[1]));
+      uv.push((u * Math.hypot(B[0] - A[0], B[1] - A[1])) / tex, (v * Math.hypot(D[0] - A[0], D[1] - A[1])) / tex);
+    }
+  }
+  const idx = [];
+  const row = nu + 1;
+  for (let j = 0; j < nv; j++) {
+    for (let i = 0; i < nu; i++) {
+      const a = j * row + i;
+      const b = a + 1;
+      const c = a + row;
+      const d = c + 1;
+      if (ok[a] && ok[b] && ok[c] && ok[d]) idx.push(a, b, d, a, d, c);
+    }
+  }
+  if (!idx.length) return false;
+  kit.put(surfGeo(pos, uv, idx, hint), mat);
+  return true;
+}
+
+/* A thin strip laid along the shell through points [a, b] (densified every step):
+   panel gaps, trim, light guides. Breaks wherever the ray misses. */
+function ribbon(kit, project, pts, mat, { width = 0.012, lift = 0.003, step = 0.03, closed = false } = {}) {
+  const path = closed ? [...pts, pts[0]] : pts;
+  const hits = [];
+  for (let k = 0; k < path.length - 1; k++) {
+    const [a0, b0] = path[k];
+    const [a1, b1] = path[k + 1];
+    const n = Math.max(1, Math.ceil(Math.hypot(a1 - a0, b1 - b0) / step));
+    for (let i = 0; i < n; i++) hits.push(project(a0 + ((a1 - a0) * i) / n, b0 + ((b1 - b0) * i) / n));
+  }
+  hits.push(project(...path[path.length - 1]));
+  ribbonHits(kit, hits, mat, width, lift);
+}
+
+function ribbonHits(kit, hits, mat, width = 0.012, lift = 0.003) {
+  const runs = [];
+  let cur = [];
+  for (const h of hits) {
+    if (h) cur.push(h);
+    else if (cur.length) { runs.push(cur); cur = []; }
+  }
+  if (cur.length) runs.push(cur);
+  const t = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  for (const run of runs) {
+    if (run.length < 2) continue;
+    const pos = [];
+    const uv = [];
+    const idx = [];
+    const hint = new THREE.Vector3();
+    let len = 0;
+    run.forEach((h, i) => {
+      const prev = run[Math.max(0, i - 1)].p;
+      const next = run[Math.min(run.length - 1, i + 1)].p;
+      t.subVectors(next, prev).normalize();
+      side.crossVectors(h.n, t).normalize().multiplyScalar(width / 2);
+      const c = h.p.clone().addScaledVector(h.n, lift);
+      pos.push(c.x - side.x, c.y - side.y, c.z - side.z, c.x + side.x, c.y + side.y, c.z + side.z);
+      if (i) len += h.p.distanceTo(run[i - 1].p);
+      uv.push(len / 0.1, 0, len / 0.1, 1);
+      hint.add(h.n);
+      if (i) {
+        const o = (i - 1) * 2;
+        idx.push(o, o + 2, o + 1, o + 1, o + 2, o + 3);
+      }
+    });
+    kit.put(surfGeo(pos, uv, idx, hint), mat);
+  }
+}
+
+/* Angle round a loft section where the outer surface (x > 0) reaches height y. */
+function angleAtY(P, y) {
+  let lo = -Math.PI / 2;
+  let hi = Math.PI / 2;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (sectionPoint(P, mid)[1] < y) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/* A band that hugs a lofted shell exactly: z range [z0, z1] through the listed angles
+   round the section, on side s (mirrored for s = -1). Shut lines, pillars and trim. */
+function band(keys, s, z0, z1, angles, { steps = 1, grow = 0.004 } = {}) {
+  const pos = [];
+  const uv = [];
+  const idx = [];
+  const hint = new THREE.Vector3();
+  const cols = angles.length;
+  for (let j = 0; j <= steps; j++) {
+    const z = z0 + ((z1 - z0) * j) / steps;
+    const P = sectionAt(keys, z);
+    const cy = (P.y0 + P.y1) / 2;
+    for (let k = 0; k < cols; k++) {
+      const [x, y] = sectionPoint(P, angles[k], 0, grow);
+      pos.push(s * x, y, z);
+      uv.push(k / (cols - 1), j / steps);
+      hint.x += s * x;
+      hint.y += y - cy;
+    }
+  }
+  for (let j = 0; j < steps; j++) {
+    for (let k = 0; k < cols - 1; k++) {
+      const a = j * cols + k;
+      const c = a + cols;
+      idx.push(a, a + 1, c + 1, a, c + 1, c);
+    }
+  }
+  return surfGeo(pos, uv, idx, hint);
+}
+const span = (a0, a1, n) => Array.from({ length: n + 1 }, (_, i) => a0 + ((a1 - a0) * i) / n);
+
+/* A vertical shut line round the flank at z, from height y0 up to y1. Sampled evenly in
+   height: a squarish section turns most of its height within a sliver of angle. */
+function shutLine(kit, keys, s, z, y0, y1, mat, width = 0.011) {
+  const P = sectionAt(keys, z);
+  const top = Math.min(y1, P.y1 - 0.02);
+  const n = Math.max(2, Math.ceil((top - y0) / 0.025));
+  const angles = span(y0, top, n).map((y) => angleAtY(P, y));
+  kit.put(band(keys, s, z - width / 2, z + width / 2, angles), mat);
+}
+
+/* An exhaust tip: open heat-tinted pipe, polished lip and a dark throat.
+   sides 4 or 6 make square or hex tips; sx stretches it sideways. */
+function tipPipe(kit, m, hit, radius, len = 0.18, sides = 20, sx = 1) {
+  if (!hit) return;
+  const shape = (g) => {
+    g.rotateX(Math.PI / 2);
+    if (sides === 4) g.rotateZ(Math.PI / 4);
+    if (sx !== 1) g.scale(sx, 1, 1);
+    return g;
+  };
+  const tube = shape(new THREE.CylinderGeometry(radius, radius * 1.04, len, sides, 1, true));
+  kit.stick(hit, tube, m.heat, len / 2 - 0.05);
+  const lip = shape(new THREE.CylinderGeometry(radius * 1.1, radius * 1.1, 0.025, sides, 1, true));
+  kit.stick(hit, lip, m.chrome, len - 0.06);
+  const throat = shape(new THREE.CylinderGeometry(radius * 0.97, radius * 0.97, 0.02, sides));
+  kit.stick(hit, throat, m.gap, len - 0.13);
+}
+
+/* A point inside a quad (corners A, B, C, D) at fractions u along AB and v along AD. */
+function quadPt(q, u, v) {
+  const [A, B, C, D] = q;
+  return [0, 1].map((i) => (1 - v) * ((1 - u) * A[i] + u * B[i]) + v * ((1 - u) * D[i] + u * C[i]));
+}
+const lerp2 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+
+/* A bar laid along the surface from a to b (face coordinates): fins, slats, blades. */
+function strut(kit, project, a, b, mat, { h = 0.02, d = 0.02, out = 0.01 } = {}) {
+  const h0 = project(...a);
+  const h1 = project(...b);
+  const hm = project((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
+  if (!h0 || !h1 || !hm) return;
+  orient(_km, hm);
+  const dir = h1.p.clone().sub(h0.p);
+  const len = dir.length();
+  dir.applyQuaternion(_km.quaternion.clone().invert());
+  kit.stick(hm, chip(len, h, d, Math.min(h, d) / 3), mat, out, Math.atan2(dir.y, dir.x));
+}
+
+/* A round projector lens in a polished bezel. */
+function projector(kit, m, hit, r) {
+  if (!hit) return;
+  kit.stick(hit, new THREE.TorusGeometry(r, r * 0.22, 4, 16), m.chrome, 0.006);
+  const lens = new THREE.CylinderGeometry(r * 0.86, r * 0.86, 0.012, 16);
+  lens.rotateX(Math.PI / 2);
+  kit.stick(hit, lens, m.headMat, 0.004);
+}
+
+function exhaust(ctx, x, y, r) { const k = makeKit(); tipPipe(k, ctx.m, hitRear(ctx, x, y), r); k.flush(ctx.group); } // TEMP
+
+/* Door mirrors: twin arms off a sail on the window corner, painted housing with a
+   black base, mirror glass and an indicator strip. Each side can break off. */
 function mirrors(ctx, z, y) {
   const { group, m } = ctx;
   for (const s of [1, -1]) {
@@ -626,19 +958,23 @@ function mirrors(ctx, z, y) {
     const mg = new THREE.Group();
     group.add(mg);
     ctx.detach(mg, 0.3);
-    beamBetween(mg, new THREE.Vector3(x - s * 0.04, y, z), new THREE.Vector3(x + s * 0.12, y + 0.06, z - 0.03), 0.016, m.carbon);
-    const mirror = new THREE.Mesh(plate(0.2, 0.085, 0.12, 0.035), m.paint);
-    mirror.position.set(x + s * 0.15, y + 0.07, z - 0.04);
-    mirror.rotation.y = s * -0.12;
-    mirror.castShadow = true;
-    mg.add(mirror);
-    const glassBack = new THREE.Mesh(plate(0.16, 0.06, 0.012, 0.01), m.rimDark);
-    glassBack.position.set(x + s * 0.15, y + 0.07, z - 0.1);
-    mg.add(glassBack);
-    // indicator strip on the mirror housing
-    const ind = new THREE.Mesh(plate(0.02, 0.022, 0.09, 0.008), m.amberMat);
-    ind.position.set(x + s * 0.25, y + 0.075, z - 0.04);
-    mg.add(ind);
+    const kit = makeKit();
+    kit.stick(hit, chip(0.14, 0.06, 0.05, 0.015), m.trim, 0.0);
+    for (const dz of [0.025, -0.045]) {
+      kit.beam(new THREE.Vector3(x - s * 0.02, y + 0.005, z + dz), new THREE.Vector3(x + s * 0.11, y + 0.05, z + dz - 0.03), 0.011, m.carbon);
+    }
+    // the housing parts share one turn about the housing centre
+    const hx = x + s * 0.17;
+    const hy = y + 0.065;
+    const hz = z - 0.05;
+    const ry = s * -0.12;
+    const at = (geo, mat, dx, dy, dz) => kit.at(geo, mat,
+      hx + dx * Math.cos(ry) + dz * Math.sin(ry), hy + dy, hz - dx * Math.sin(ry) + dz * Math.cos(ry), 0, ry, 0);
+    at(plate(0.22, 0.075, 0.12, 0.035), m.paint, 0, 0.01, 0);
+    at(chip(0.2, 0.03, 0.1, 0.01), m.trim, 0, -0.03, 0.005);
+    at(chip(0.18, 0.064, 0.01, 0.006), m.lens, 0, 0.0, -0.061);
+    at(chip(0.08, 0.014, 0.014, 0.005), m.amberMat, s * 0.065, 0.006, 0.058);
+    kit.flush(mg);
   }
 }
 
@@ -701,64 +1037,148 @@ function halfWidthAt(ctx, hitFn, y) {
   return hw;
 }
 
-/* Shared road-car trim: splitter, skirts, diffuser, handles, lights, badges and plates. */
+/* Where a flank turns from paint to glass at z: the bottom edge of the side window. */
+function beltAt(ctx, s, z) {
+  const P = sectionAt(ctx.keys, z);
+  let lo = P.y1 - 0.2;
+  let hi = sectionAt(ctx.cabKeys, z).y1 - 0.02;
+  const lowHit = hitSide(ctx, s, lo, z);
+  const highHit = hitSide(ctx, s, hi, z);
+  if (!lowHit || lowHit.glass || !highHit || !highHit.glass) return null;
+  for (let i = 0; i < 9; i++) {
+    const mid = (lo + hi) / 2;
+    const h = hitSide(ctx, s, mid, z);
+    if (h && h.glass) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
+/* Shared road-car trim: splitter, skirts, shut lines, handles, glass trim, wipers,
+   diffuser, badges and plates. */
 function addRoadExtras(ctx, B) {
-  const { group, m } = ctx;
-  const paintMat = m.paint;
+  const { group, m, keys, cabKeys } = ctx;
+  const kit = makeKit();
   const cabFrontZ = B.cabin[B.cabin.length - 1].z;
-  const doorZ = Math.min(cabFrontZ - 0.35, B.roof[1] + 0.35);
+  const cabRearZ = B.cabin[0].z;
+  const [doorF, doorR] = B.door || [cabFrontZ - 0.1, cabFrontZ - 1.25];
   const fHW = halfWidthAt(ctx, hitFront, 0.33);
   const rHW = halfWidthAt(ctx, hitRear, 0.4);
 
-  // carbon front splitter with end fences and canards
+  // carbon front splitter with end fences, canards and under-strakes
   if (fHW > 0.35) {
     const fg = new THREE.Group();
     group.add(fg);
     ctx.detach(fg, 0.46);
-    const put = (mesh) => { if (mesh) fg.add(mesh); };
-    put(stick(ctx, levelFront(ctx, 0, 0.3), plate(fHW * 2, 0.035, 0.18, 0.012), m.carbon, 0.012));
+    const fk = makeKit();
+    fk.stick(levelFront(ctx, 0, 0.3), plate(fHW * 2, 0.035, 0.18, 0.012), m.carbon, 0.012);
     for (const s of [1, -1]) {
-      put(stick(ctx, levelFront(ctx, s * (fHW - 0.06), 0.31), plate(0.045, 0.13, 0.26, 0.012), m.carbon, 0.01));
-      put(stick(ctx, levelFront(ctx, s * (fHW - 0.1), 0.43), plate(0.2, 0.022, 0.15, 0.01), m.carbon, 0.015, s * -0.18));
+      fk.stick(levelFront(ctx, s * (fHW - 0.06), 0.31), plate(0.045, 0.13, 0.26, 0.012), m.carbon, 0.01);
+      fk.stick(levelFront(ctx, s * (fHW - 0.1), 0.43), plate(0.2, 0.022, 0.15, 0.01), m.carbon, 0.015, s * -0.18);
+      for (const x of [0.22, 0.42]) fk.stick(levelFront(ctx, s * x * Math.min(1, fHW / 0.7), 0.3), chip(0.018, 0.05, 0.16, 0.005), m.carbon, 0.03);
+    }
+    fk.flush(fg);
+  }
+  for (const s of [1, -1]) {
+    // carbon side skirts with a flick ahead of the rear wheel
+    stick(ctx, levelSide(ctx, s, 0.3, 0), plate(1.8, 0.115, 0.055, 0.025), m.carbon, 0.0);
+    kit.stick(levelSide(ctx, s, 0.3, -0.82), chip(0.2, 0.025, 0.12, 0.008), m.carbon, 0.04, s * 0.22);
+
+    // door shut lines and the sill line beneath the door
+    shutLine(kit, keys, s, doorF, 0.36, 2, m.gap);
+    shutLine(kit, keys, s, doorR, 0.36, 2, m.gap);
+    const Pd = sectionAt(keys, (doorF + doorR) / 2);
+    const aSill = angleAtY(Pd, 0.4);
+    kit.put(band(keys, s, doorR, doorF, [aSill - 0.012, aSill + 0.012], { steps: 12 }), m.gap);
+
+    // flush door handle: a dark pocket with a bar across it
+    const hz = B.handleZ ?? doorR + 0.28;
+    const hHit = B.handle === false ? null : hitSide(ctx, s, B.handleY ?? 0.8, hz);
+    if (hHit && !hHit.glass) {
+      kit.stick(hHit, chip(0.21, 0.05, 0.01, 0.004), m.gap, 0.0);
+      kit.stick(hHit, chip(0.17, 0.024, 0.024, 0.01), B.handleMat === 'paint' ? m.paint : m.chrome, 0.008);
+    }
+    // side markers
+    kit.stick(hitSide(ctx, s, 0.56, B.wheels[0].z + 0.62), chip(0.11, 0.035, 0.025, 0.01), m.amberMat, 0.004);
+    kit.stick(hitSide(ctx, s, 0.58, B.wheels[2].z - 0.6), chip(0.1, 0.03, 0.025, 0.01), m.tailMat, 0.004);
+
+    // window trim: bright or black line along the bottom of the side glass
+    const belt = [];
+    for (let z = cabFrontZ - 0.3; z >= Math.max(cabRearZ + 0.25, doorR - 0.9); z -= 0.06) {
+      const y = beltAt(ctx, s, z);
+      belt.push(y === null ? null : hitSide(ctx, s, y + 0.012, z));
+    }
+    ribbonHits(kit, belt, B.beltMat === 'trim' ? m.trim : m.chromeTrim, 0.022, 0.004);
+
+    // A-pillars and rear buttresses framing the glass, carried on from the roof skin
+    const edge = Math.PI / 2 - 0.85;
+    const pillarMat = B.pillarMat === 'trim' ? m.trim : m.paint;
+    kit.put(band(cabKeys, s, B.roof[1] - 0.04, cabFrontZ - 0.04, span(edge - 0.1, edge + 0.04, 3), { steps: 14, grow: 0.014 }), pillarMat);
+    kit.put(band(cabKeys, s, cabRearZ + 0.04, B.roof[0] + 0.04, span(edge - (B.cPillar ?? 0.16), edge + 0.04, 4), { steps: 14, grow: 0.014 }), pillarMat);
+  }
+
+  // fuel flap with a shut line round it
+  const fuel = B.fuel === false ? null : hitSide(ctx, 1, B.fuelY ?? 0.78, B.fuelZ ?? -0.95);
+  if (fuel && !fuel.glass) {
+    const ring = new THREE.TorusGeometry(0.072, 0.006, 4, 22);
+    kit.stick(fuel, ring, m.gap, 0.002);
+    const cap = new THREE.CylinderGeometry(0.066, 0.066, 0.01, 22);
+    cap.rotateX(Math.PI / 2);
+    kit.stick(fuel, cap, B.fuelMat === 'chrome' ? m.chrome : m.paint, 0.002);
+  }
+
+  // scuttle panel and parked wipers at the foot of the windscreen
+  let baseZ = null;
+  for (let z = cabFrontZ; z > cabFrontZ - 0.8; z -= 0.02) {
+    const h = hitTop(ctx, 0, z);
+    if (h && h.glass) { baseZ = z; break; }
+  }
+  if (baseZ !== null) {
+    const top = (x, z) => hitTop(ctx, x, z);
+    ribbon(kit, (x, z) => solid(top(x, z)), [[-0.62, baseZ + 0.05], [0.62, baseZ + 0.05]], m.trim, { width: 0.07, lift: 0.004, step: 0.08 });
+    for (const [x0, x1] of [[-0.62, -0.04], [0.06, 0.6]]) {
+      ribbon(kit, top, [[x0, baseZ - 0.05], [x1, baseZ - 0.08]], m.trim, { width: 0.02, lift: 0.014, step: 0.1 });
+      ribbon(kit, top, [[x0 + 0.02, baseZ - 0.075], [x1 - 0.02, baseZ - 0.105]], m.matte, { width: 0.012, lift: 0.007, step: 0.1 });
     }
   }
-  // carbon side skirts
-  for (const s of [1, -1]) {
-    stick(ctx, levelSide(ctx, s, 0.3, 0), plate(1.8, 0.115, 0.055, 0.025), m.carbon, 0.0);
-  }
-  // door handles, side markers and a fuel flap
-  for (const s of [1, -1]) {
-    stick(ctx, hitSide(ctx, s, 0.8, doorZ), plate(0.22, 0.032, 0.035, 0.012), m.chrome, 0.008);
-    stick(ctx, hitSide(ctx, s, 0.6, 1.72), plate(0.11, 0.035, 0.03, 0.012), m.amberMat, 0.006);
-    stick(ctx, hitSide(ctx, s, 0.62, -1.86), plate(0.1, 0.03, 0.03, 0.01), m.tailMat, 0.006);
-  }
-  const fuel = hitSide(ctx, 1, 0.78, -0.95);
-  if (fuel) {
-    const cap = new THREE.CylinderGeometry(0.068, 0.068, 0.02, 20);
-    cap.rotateX(Math.PI / 2);
-    stick(ctx, fuel, cap, m.chrome, 0.004);
-  }
-  // rear diffuser fins
+
+  // rear diffuser: an angled floor with fins
   if (rHW > 0.3) {
     const dg = new THREE.Group();
     group.add(dg);
     ctx.detach(dg, 0.82);
-    for (const x of [-0.46, -0.23, 0.23, 0.46]) {
-      const fin = stick(ctx, hitRear(ctx, x * Math.min(1, rHW / 0.55), 0.3), plate(0.035, 0.14, 0.24, 0.012), m.carbon, 0.02);
-      if (fin) dg.add(fin);
+    const dk = makeKit();
+    const back = hitRear(ctx, 0, 0.34);
+    if (back) {
+      const w = Math.min(1.5, rHW * 2 - 0.1);
+      dk.at(plate(w, 0.03, 0.46, 0.012), m.carbon, 0, 0.27, back.p.z + 0.3, -0.22, 0, 0);
     }
+    for (const x of [-0.46, -0.23, 0.23, 0.46]) {
+      dk.stick(hitRear(ctx, x * Math.min(1, rHW / 0.55), 0.3), plate(0.035, 0.14, 0.24, 0.012), m.carbon, 0.02);
+    }
+    dk.flush(dg);
   }
-  // mesh intake, chrome badges, rear plate, roof antenna
-  stick(ctx, hitFront(ctx, 0, 0.38), plate(Math.min(0.9, fHW * 1.5), 0.11, 0.03, 0.015), m.grille, 0.008);
-  const bgF = new THREE.CylinderGeometry(0.045, 0.045, 0.022, 18);
+  // chrome badges, rear plate with a frame, shark-fin antenna
+  const bgF = new THREE.CylinderGeometry(0.045, 0.045, 0.014, 20);
   bgF.rotateX(Math.PI / 2);
-  stick(ctx, hitFront(ctx, 0, 0.6), bgF, m.chrome, 0.01);
-  const bgR = new THREE.CylinderGeometry(0.045, 0.045, 0.022, 18);
-  bgR.rotateX(Math.PI / 2);
-  stick(ctx, hitRear(ctx, 0, 0.72), bgR, m.chrome, 0.01);
-  stick(ctx, hitRear(ctx, 0, 0.56), new THREE.BoxGeometry(0.42, 0.1, 0.02), m.plate, 0.012);
-  const antHit = hitTop(ctx, 0, B.roof[0] + 0.16);
-  if (antHit) stick(ctx, antHit, plate(0.045, 0.17, 0.055, 0.02), paintMat, 0.018);
+  if (B.badge !== false) kit.stick(hitFront(ctx, 0, B.badgeY ?? 0.6), bgF, m.chrome, 0.006);
+  kit.stick(hitRear(ctx, 0, B.rearBadgeY ?? 0.72), bgF, m.chrome, 0.006);
+  const plateHit = hitRear(ctx, 0, B.plateY ?? 0.56);
+  kit.stick(plateHit, new THREE.BoxGeometry(0.42, 0.1, 0.02), m.plate, 0.012);
+  kit.stick(plateHit, chip(0.45, 0.13, 0.016, 0.01), m.trim, 0.004);
+  const finHit = hitTop(ctx, 0, B.roof[0] + 0.14);
+  if (finHit) {
+    const fin = new THREE.Shape();
+    fin.moveTo(-0.08, 0);
+    fin.lineTo(0.1, 0);
+    fin.quadraticCurveTo(0.0, 0.015, -0.06, 0.06);
+    fin.quadraticCurveTo(-0.085, 0.07, -0.08, 0);
+    const fg = new THREE.ExtrudeGeometry(fin, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 2, curveSegments: 6 });
+    fg.translate(0, 0, -0.015);
+    fg.rotateY(-Math.PI / 2);
+    kit.at(fg, m.paint, 0, finHit.p.y - 0.006, finHit.p.z);
+  }
+  kit.flush(group);
 }
 
 /* ── Road cars: lofted body + glasshouse + details ──────── */
@@ -785,6 +1205,8 @@ function buildRoadCar(ctx, B) {
 
   ctx.shell.push(body, cabin, roof);
   ctx.glassSet.add(cabin);
+  ctx.keys = keys;
+  ctx.cabKeys = cabKeys;
   group.updateMatrixWorld(true);
 
   ctx.wheels = addWheels(ctx, B.wheels.map((w) => {
@@ -2049,7 +2471,7 @@ export function createCar(paintHex, options = {}) {
 
   const wheels = ctx.wheels;
   const { headMat, drlMat, tailMat } = m;
-  const state = { spin: 0, brake: false, night: false, damage: 0, smokeTime: 0, speed: 0 };
+  const state = { spin: 0, brake: false, night: false, lights: false, damage: 0, smokeTime: 0, speed: 0 };
 
   function update(dt, speed, steer) {
     state.speed = speed;
@@ -2060,7 +2482,7 @@ export function createCar(paintHex, options = {}) {
       w.pivot.rotation.z = w.camber + (w.bend ? Math.sin(w.spin.rotation.x) * w.bend * 0.05 : 0);
     }
     if (ctx.steeringWheel) ctx.steeringWheel.rotation.z = -steer * 1.35;
-    tailMat.emissiveIntensity = state.brake ? 4.2 : (state.night ? 2.0 : 0.9);
+    tailMat.emissiveIntensity = state.brake ? 4.2 : (state.night || state.lights ? 2.0 : 0.9);
     state.spin += speed * dt;
     if (smoke.visible) {
       state.smokeTime += dt;
@@ -2164,6 +2586,62 @@ export function createCar(paintHex, options = {}) {
     damageGroup.visible = d > 0.001;
   }
 
+  /* ── Headlights: brighter lamps, beams and a lit patch of road; real lights on request ── */
+  // lamp positions come from the headlight meshes while the car still sits at the origin
+  const lamps = [1, -1].map((s) => {
+    const sum = new THREE.Vector3();
+    let n = 0;
+    group.traverse((o) => {
+      if (!o.isMesh || o.material !== headMat) return;
+      const p = o.getWorldPosition(new THREE.Vector3());
+      if (Math.sign(p.x - centerX) !== s) return;
+      sum.add(p);
+      n++;
+    });
+    return n ? sum.divideScalar(n) : new THREE.Vector3(centerX + s * bodyWid * 0.32, box.min.y + bodyHgt * 0.4, frontZ - 0.1);
+  });
+  const beams = new THREE.Group();
+  beams.name = 'headlights';
+  beams.visible = false;
+  group.add(beams);
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: 0xfff0d2, map: beamPoolTexture(), transparent: true, opacity: 0.5,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  const pool = new THREE.Mesh(new THREE.PlaneGeometry(7.5, 17), glowMat);
+  pool.rotation.x = -Math.PI / 2;
+  pool.position.set(centerX, 0.05, frontZ + 8.8);
+  pool.renderOrder = 1;
+  beams.add(pool);
+  const coneMat = new THREE.MeshBasicMaterial({
+    color: 0xfff3dc, alphaMap: beamFadeTexture(), transparent: true, opacity: 0.12,
+    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const coneLen = 11;
+  const coneGeo = new THREE.ConeGeometry(1.5, coneLen, 20, 1, true);
+  coneGeo.rotateX(-Math.PI / 2);
+  coneGeo.translate(0, 0, coneLen / 2);
+  for (const p of lamps) {
+    const cone = new THREE.Mesh(coneGeo, coneMat);
+    cone.position.copy(p);
+    cone.rotation.x = 0.07;
+    beams.add(cone);
+  }
+  const spots = [];
+  const applyLamps = () => {
+    const on = state.lights;
+    beams.visible = on;
+    headMat.emissiveIntensity = on ? (state.night ? 7 : 5) : (state.night ? 4.6 : 2.8);
+    drlMat.emissiveIntensity = state.night ? 3.4 : 2.2;
+    if (!state.brake) tailMat.emissiveIntensity = on || state.night ? 2.0 : 0.9;
+    glowMat.opacity = state.night ? 0.62 : 0.3;
+    coneMat.opacity = state.night ? 0.16 : 0.05;
+    for (const sp of spots) sp.intensity = on ? (state.night ? 90 : 45) : 0;
+  };
+
+  /* ── In-car cockpit, built the first time the cockpit camera is used ── */
+  let cockpit = null;
+
   return {
     group,
     wheels,
@@ -2178,9 +2656,69 @@ export function createCar(paintHex, options = {}) {
     setFirstPerson(on) { for (const mesh of ctx.fpHide) mesh.visible = !on; },
     setNight(on) {
       state.night = !!on;
-      headMat.emissiveIntensity = state.night ? 4.6 : 2.8;
-      drlMat.emissiveIntensity = state.night ? 3.4 : 2.2;
-      tailMat.emissiveIntensity = state.night ? 2.0 : 0.9;
+      applyLamps();
     },
+    setHeadlights(on) {
+      state.lights = !!on;
+      applyLamps();
+    },
+    // real spot lights that light the road; only worth it on the player's car
+    addLampLights() {
+      if (spots.length) return;
+      for (const p of lamps) {
+        const sp = new THREE.SpotLight(0xfff1d8, 0, 90, 0.42, 0.55, 1.3);
+        sp.position.copy(p);
+        sp.target.position.set(p.x, 0, p.z + 22);
+        group.add(sp, sp.target);
+        spots.push(sp);
+      }
+      applyLamps();
+    },
+    // returns the cockpit eye (car space) or null when switched off
+    setCockpit(on) {
+      if (on && !cockpit) cockpit = buildCockpit(ctx);
+      if (cockpit) cockpit.root.visible = !!on;
+      return on && cockpit ? cockpit.eye : null;
+    },
+    updateCockpit(info) { if (cockpit && cockpit.root.visible) cockpit.update(info); },
   };
+}
+
+/* Soft light pool for the road ahead: two lobes that merge into one long patch. */
+function beamPoolTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const g = c.getContext('2d');
+  // canvas top is the end nearest the car; each lobe is an ellipse that fades out before the edges
+  for (const cx of [43, 85]) {
+    g.save();
+    g.translate(cx, 0);
+    g.scale(0.34, 1);
+    const grad = g.createRadialGradient(0, 22, 4, 0, 112, 112);
+    grad.addColorStop(0, 'rgba(255,255,255,0.9)');
+    grad.addColorStop(0.45, 'rgba(255,255,255,0.35)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(-200, 0, 400, 256);
+    g.restore();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* Fades a beam cone out along its length (alpha maps read the green channel). */
+function beamFadeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 64;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 64);
+  grad.addColorStop(0, '#fff');
+  grad.addColorStop(0.25, '#888');
+  grad.addColorStop(1, '#000');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 4, 64);
+  return new THREE.CanvasTexture(c);
 }
