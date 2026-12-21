@@ -1781,7 +1781,9 @@ function surfaceStrip(ctx, zFrom, zTo, step, edge) {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    ctx.group.add(new THREE.Mesh(geo, ctx.m.accent));
+    const stripe = new THREE.Mesh(geo, ctx.m.accent);
+    ctx.group.add(stripe);
+    ctx.livery.push(stripe);
   }
 }
 
@@ -1832,7 +1834,10 @@ function applyLivery(ctx) {
     const spots = isFormula
       ? [hitTop(ctx, 0, 1.85), hitSide(ctx, 1, 0.62, -0.9), hitSide(ctx, -1, 0.62, -0.9)]
       : [hitSide(ctx, 1, 0.6, -0.15), hitSide(ctx, -1, 0.6, -0.15), hitTop(ctx, 0, 1.55)];
-    for (const hit of spots) stick(ctx, hit, disc, mat, 0.008);
+    for (const hit of spots) {
+      const mesh = stick(ctx, hit, disc, mat, 0.008);
+      if (mesh) ctx.livery.push(mesh);
+    }
   }
 }
 
@@ -1954,6 +1959,7 @@ function buildGT(ctx) {
   gtGlass.push(rearGlass);
 
   const gtRoofRails = [];
+  const gtFrontPillars = [];
   for (const side of [1, -1]) {
     const s = side;
     const sw = quadGeometry(
@@ -1966,8 +1972,8 @@ function buildGT(ctx) {
     sideGlass.renderOrder = 2;
     gtGlass.push(sideGlass);
 
-    // pillars
-    beamBetween(group, new THREE.Vector3(s * 0.86, 0.93, 0.62), new THREE.Vector3(s * 0.62, 1.265, 0.27), 0.042, carbon);
+    // pillars (the front pair is hidden in cockpit view and rebuilt around the roof trim)
+    gtFrontPillars.push(beamBetween(group, new THREE.Vector3(s * 0.86, 0.93, 0.62), new THREE.Vector3(s * 0.62, 1.265, 0.27), 0.042, carbon));
     beamBetween(group, new THREE.Vector3(s * 0.885, 0.93, -0.34), new THREE.Vector3(s * 0.63, 1.235, -0.32), 0.033, carbon);
     beamBetween(group, new THREE.Vector3(s * 0.86, 0.93, -1.21), new THREE.Vector3(s * 0.615, 1.24, -0.93), 0.055, paint);
     // roof side rail
@@ -2121,6 +2127,7 @@ function buildGT(ctx) {
       polygonOffsetFactor: -2,
     }), s * 0.936, 0.66, 0.02, false);
     decal.rotation.y = s * Math.PI / 2;
+    ctx.livery.push(decal);
   }
 
   /* ── Rear deck, wing and diffuser ─────────────────────── */
@@ -2195,7 +2202,7 @@ function buildGT(ctx) {
   ctx.steeringWheel = steeringWheel;
   // In cockpit view the solid body shell, roof slab and dark glass block the driver's
   // view, so they are swapped for the cabin trim, inner glass and headliner built in cockpit.js.
-  ctx.gtCockpit = { hide: [body, roof, roofSpine, wiper, gtHeader, ...gtRoofRails, steeringWheel], glass: gtGlass };
+  ctx.gtCockpit = { hide: [body, roof, roofSpine, wiper, gtHeader, ...gtRoofRails, ...gtFrontPillars, steeringWheel], glass: gtGlass };
 }
 
 /* ── Factory ─────────────────────────────────────────────── */
@@ -2226,6 +2233,7 @@ export function createCar(paintHex, options = {}) {
   const ctx = {
     group, m, add, opts, bodyId: opts.body,
     shell: [], glassSet: new Set(), fpHide: [], wheels: [], wheelZ: [], eye: null, steeringWheel: null,
+    livery: [],
     detachables,
     detach(obj, threshold) { detachables.push({ obj, threshold }); },
   };
@@ -2692,6 +2700,8 @@ export function createCar(paintHex, options = {}) {
         for (const m of cfg.hide || []) m.visible = !on;
         for (const m of cfg.glass || []) m.visible = !on;
       }
+      // paint stripes and numbers sit on hidden shell panels: keep them out of the cabin
+      for (const m of ctx.livery || []) m.visible = !on;
       return on && cockpit ? cockpit.eye : null;
     },
     updateCockpit(info) { if (cockpit && cockpit.root.visible) cockpit.update(info); },

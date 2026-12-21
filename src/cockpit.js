@@ -18,7 +18,7 @@ function interiorMaterials(m) {
     stitch: new THREE.MeshStandardMaterial({ color: m.caliperMat.color, roughness: 0.6 }),
     paint: m.paint,
     headliner: new THREE.MeshStandardMaterial({ color: 0x24262a, roughness: 0.98, metalness: 0 }),
-    mirror: new THREE.MeshStandardMaterial({ color: 0x9fb4c4, roughness: 0.05, metalness: 1, envMapIntensity: 2 }),
+    mirror: new THREE.MeshStandardMaterial({ color: 0x3b4853, roughness: 0.08, metalness: 0.9, envMapIntensity: 0.9 }),
     // tinted glass seen from inside; the outer glass faces away from the driver
     glass: new THREE.MeshPhysicalMaterial({
       color: 0x8fa7b8, transparent: true, opacity: 0.14, roughness: 0.05, metalness: 0.2,
@@ -309,6 +309,28 @@ export function buildCockpit(ctx) {
     return w;
   }
 
+  /* Roof header, ceiling lining and rear-view mirror framing the top of the view.
+     Positioned near the eye so the header covers only the top band, like a real windscreen. */
+  const addRoof = (half, back = 1.05) => {
+    const h = 0.16;
+    const y = eye.y + h;
+    const fz = eye.z + 0.34;
+    const w = Math.max(0.95, half * 2);
+    add(box(w, 0.035, back, 0.02), mat.headliner, 0, y, fz - back / 2);
+    add(box(w - 0.04, 0.055, 0.085, 0.024), mat.headliner, 0, y - 0.006, fz - 0.04);
+    for (const s of [1, -1]) {
+      add(box(0.04, 0.05, back, 0.018), mat.headliner, s * (w / 2 - 0.02), y - 0.018, fz - back / 2);
+    }
+    // compact rear-view mirror hanging just under the header, to the right of the road view
+    const mx = eye.x - 0.31;
+    const mz = eye.z + 0.36;
+    add(new THREE.CylinderGeometry(0.005, 0.005, 0.05, 8), mat.trim, mx + 0.045, eye.y + 0.125, mz);
+    const rv = add(box(0.13, 0.046, 0.018, 0.01), mat.trim, mx, eye.y + 0.095, mz);
+    rv.rotation.x = 0.08;
+    const rvGlass = add(box(0.116, 0.033, 0.004, 0.008), mat.mirror, mx, eye.y + 0.095, mz - 0.011);
+    rvGlass.rotation.x = 0.08;
+  };
+
   if (ctx.bodyId === 'formula') {
     // open cockpit: eyes inside the helmet, an F1-style wheel with its own screen
     eye = new THREE.Vector3(0, 0.79, 0.1);
@@ -336,9 +358,17 @@ export function buildCockpit(ctx) {
   } else if (ctx.bodyId === 'gt') {
     // The GT already has its dash and seats. The body shell, roof slab, roof trim and old
     // wheel are hidden in cockpit view (see car.js). Sit higher over the dash and use a
-    // smaller, lower wheel so the road is clear.
+    // smaller, lower wheel so the road is clear, then frame the top with roof trim.
     eye = new THREE.Vector3(-0.34, 1.235, -0.18);
     wheel = makeWheel(-0.34, 0.97, 0.24, -0.38, 0.15);
+    addRoof(0.72, 1.0);
+    for (const s of [1, -1]) {
+      beam(
+        new THREE.Vector3(s * 0.84, 0.96, 0.58),
+        new THREE.Vector3(s * 0.62, eye.y + 0.135, eye.z + 0.32),
+        0.036, mat.headliner,
+      );
+    }
     // dark cabin floor and panel under the dash so the road is never seen through the shell
     add(box(1.54, 0.06, 1.5, 0.03), mat.headliner, 0, 0.95, -0.08);
     add(box(1.5, 0.24, 0.05, 0.02), mat.dash, 0, 0.86, 0.23);
@@ -427,8 +457,16 @@ export function buildCockpit(ctx) {
     add(new THREE.CylinderGeometry(0.012, 0.014, 0.1, 10), mat.chrome, 0, consoleTop + 0.05, dashBack - consoleLen * 0.45);
     add(new THREE.SphereGeometry(0.028, 16, 12), mat.soft, 0, consoleTop + 0.105, dashBack - consoleLen * 0.45);
 
-    // No roof lining, header, visors, pillars or mirror: the roof and dark glasshouse are
-    // hidden in cockpit view, so these old blockers are left out for a clear view.
+    // Roof header, ceiling lining, rear-view mirror and A-pillars are kept slim and close
+    // to the eye, so the view has a cockpit frame without blocking the road.
+    addRoof(M.halfTop, 1.05);
+    for (const s of [1, -1]) {
+      beam(
+        new THREE.Vector3(s * (M.halfBase - 0.05), M.wsY + 0.01, M.wsZ - 0.04),
+        new THREE.Vector3(s * (M.halfTop - 0.03), eye.y + 0.14, eye.z + 0.32),
+        0.03, mat.headliner,
+      );
+    }
 
     // door cards with an armrest, a handle and a speaker
     const doorLen = Math.max(0.6, M.wsZ - (M.eye.z - 0.45));
