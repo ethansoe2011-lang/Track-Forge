@@ -1703,11 +1703,20 @@ function applyPartyGrid(phys) {
 /* Where this driver stands against AI rivals and the other party drivers. */
 function raceStandings() {
   const others = [];
-  if (race.rivals) for (const r of race.rivals.rivals) others.push(r.total);
+  if (race.rivals) for (const r of race.rivals.rivals) others.push({ progress: r.total, finished: false, total: 0 });
   for (const rc of remoteCars.values()) {
-    if (rc.target) others.push(rc.progress || 0);
+    if (rc.target) others.push({ progress: rc.progress || 0, finished: !!rc.finished, total: rc.finishTotal || 0 });
   }
-  const place = 1 + others.filter((p) => p > race.progress).length;
+  const done = race.mode === 'done';
+  let place = 1;
+  for (const o of others) {
+    // two finished drivers have driven the same distance: the smaller race time is ahead
+    if (done && o.finished) {
+      if (o.total > 0 && o.total < race.total) place += 1;
+    } else if (o.finished || o.progress > race.progress) {
+      place += 1;
+    }
+  }
   return { place, field: others.length + 1 };
 }
 
@@ -1883,7 +1892,11 @@ function restartRace(fromParty = false) {
   race.car.group.position.copy(race.phys.pos);
   race.distance = 0;
   race.progress = 0;
-  for (const rc of remoteCars.values()) rc.progress = 0;
+  for (const rc of remoteCars.values()) {
+    rc.progress = 0;
+    rc.finished = false;
+    rc.finishTotal = 0;
+  }
   if (race.rivals) {
     race.rivals.reset();
     posEl.textContent = race.rivals.rivals.length
@@ -2526,6 +2539,8 @@ function handlePartyState(state) {
     rc.car.setPaint(paintHex);
   }
   rc.progress = Number.isFinite(Number(state.progress)) ? Number(state.progress) : 0;
+  rc.finished = !!state.finished;
+  rc.finishTotal = Number.isFinite(Number(state.total)) ? Number(state.total) : 0;
   rc.target = {
     x: state.x, y: state.y, z: state.z,
     speed: state.speed || 0,
@@ -3120,6 +3135,8 @@ function update(dt) {
         parts: race.phys.parts,
         lights: headlights,
         progress: race.progress,
+        finished: race.mode === 'done',
+        total: race.total,
       });
     }
     updateRemoteCars(dt);
