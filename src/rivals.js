@@ -22,6 +22,7 @@ const BOOST_TOP = 0.14;
 const LINE_MARGIN = 1.25;  // the racing line keeps this far in from the road edge
 const EDGE = 1.0;          // closest the car centre gets to the road edge when driving clean
 const PASS_GAP = 2.8;      // sideways gap to a car being passed
+const LAUNCH_BLEND = 3.5;  // seconds from the grid before a car is fully on its own line
 const WHEEL_STEER = 16.8;  // front wheel angle per unit of path curvature (as the old bend lookup)
 
 // each car is three circles of radius CAR_RADIUS along its length; the end circles
@@ -84,6 +85,18 @@ function buildLine(track) {
     rz[i] = S[i].r.z / l;
   }
 
+  const m = 3;
+  const kMid = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = (i - m + n) % n;
+    const b = (i + m) % n;
+    kMid[i] = curvature(cx[a], cz[a], cx[i], cz[i], cx[b], cz[b]);
+  }
+  smoothLoop(kMid, 2);
+  // 1 on straights, 0 in corners: straights keep the line near the middle of the road
+  const straight = new Float32Array(n);
+  for (let i = 0; i < n; i++) straight[i] = 1 - clamp(Math.abs(kMid[i]) * 140, 0, 1);
+
   const w = Math.max(0.5, track.halfWidth - LINE_MARGIN);
   const lat = new Float32Array(n);
   for (const k of [12, 8, 5, 3, 2]) {
@@ -95,13 +108,15 @@ function buildLine(track) {
         const mz = (cz[a] + rz[a] * lat[a] + cz[b] + rz[b] * lat[b]) * 0.5;
         const t = (mx - cx[i]) * rx[i] + (mz - cz[i]) * rz[i];
         lat[i] = clamp(lat[i] + (t - lat[i]) * 0.8, -w, w);
+        // stop the elastic band drifting to one road edge along the straights
+        lat[i] -= lat[i] * straight[i] * 0.04;
       }
     }
   }
+  // keep the line a little inside the road edges so rivals have room to differ
+  for (let i = 0; i < n; i++) lat[i] *= 0.85;
 
-  const m = 3;
   const kLine = new Float32Array(n);
-  const kMid = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const a = (i - m + n) % n;
     const b = (i + m) % n;
@@ -110,10 +125,8 @@ function buildLine(track) {
       cx[i] + rx[i] * lat[i], cz[i] + rz[i] * lat[i],
       cx[b] + rx[b] * lat[b], cz[b] + rz[b] * lat[b],
     );
-    kMid[i] = curvature(cx[a], cz[a], cx[i], cz[i], cx[b], cz[b]);
   }
   smoothLoop(kLine, 2);
-  smoothLoop(kMid, 2);
   return { lat, kLine, kMid };
 }
 
@@ -170,7 +183,7 @@ export class RivalField {
         // personality, rolled in reset()
         skill: 1, aggression: 0.5, consistency: 0.8, use: 1, nerve: 0.9, noise: null,
         // this lap's form
-        lap: 0, form: 1, bias: 0, lapBrake: 1,
+        lap: 0, form: 1, bias: 0, lapBrake: 1, launch: 0,
         // race craft and slips
         delay: 0, draft: 0, passSide: 0, passTimer: 0, passCar: null,
         mistake: null, mistakeTime: 0, wideAmt: 0, edgeHits: 0, mistakes: 0,
@@ -218,6 +231,7 @@ export class RivalField {
       r.total = r.gridS;
       r.speed = 0;
       r.lat = r.gridLat;
+      r.launch = LAUNCH_BLEND;
       r.latRate = 0;
       r.latVel = 0;
       r.contact = 0;
@@ -443,10 +457,24 @@ export class RivalField {
     want = clamp(want + nudge, -(hw - EDGE), hw - EDGE);
     if (r.mistake === 'wide') want -= Math.sign(this.lineAt(this.line.kLine, s)) * r.wideAmt;
 
-    // the car steers toward that line, following the line's own sideways drift ahead of time
+    // Launch blend: for the first few seconds each car holds its grid lane, then eases onto
+    // its own racing line. Nobody darts across the road at the start, and every driver
+    // brings their own bias and weave into play as the blend fades.
+    if (r.launch > 0) {
+      r.launch = Math.max(0, r.launch - h);
+      const u = clamp(1 - r.launch / LAUNCH_BLEND, 0, 1);
+      const ease = u * u * (3 - 2 * u);
+      want = r.gridLat * (1 - ease) + want * ease;
+      passOff *= ease;
+    }
+
+    // the car steers toward that line, following the line's own sideways drift ahead of time.
+    // Sideways speed scales with forward speed, so cars never slide or turn hard while slow.
     const lookStep = 4;
     const drift = (this.pathLat(r, s + lookStep, r.total + lookStep) - base) / lookStep;
-    const rateWant = clamp(drift * r.speed + (want - r.lat) * 1.8, -12, 12);
+    const maxLat = Math.min(12, r.speed * 0.18);
+    const gain = Math.min(1.8, r.speed * 0.22);
+    const rateWant = clamp(drift * r.speed * (r.launch > 0 ? 1 - r.launch / LAUNCH_BLEND : 1) + (want - r.lat) * gain, -maxLat, maxLat);
     r.latRate += clamp(rateWant - r.latRate, -22 * h, 22 * h);
 
     // speed: as fast as the corners ahead allow, held back by traffic and slips

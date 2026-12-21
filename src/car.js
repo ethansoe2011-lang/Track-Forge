@@ -1928,7 +1928,7 @@ function buildGT(ctx) {
   ctx.shell.push(roof);
 
   // roof centre spine
-  add(group, new RoundedBoxGeometry(0.22, 0.035, 1.16, 2, 0.016), paint, 0, 1.323, -0.45, false);
+  const roofSpine = add(group, new RoundedBoxGeometry(0.22, 0.035, 1.16, 2, 0.016), paint, 0, 1.323, -0.45, false);
 
   const wsBL = [-0.86, 0.94, 0.62];
   const wsBR = [0.86, 0.94, 0.62];
@@ -1938,6 +1938,7 @@ function buildGT(ctx) {
   windshield.renderOrder = 2;
   ctx.shell.push(windshield);
   ctx.glassSet.add(windshield);
+  const gtGlass = [windshield];
 
   const rwBL = [-0.84, 0.935, -1.41];
   const rwBR = [0.84, 0.935, -1.41];
@@ -1947,7 +1948,9 @@ function buildGT(ctx) {
   rearGlass.renderOrder = 2;
   ctx.shell.push(rearGlass);
   ctx.glassSet.add(rearGlass);
+  gtGlass.push(rearGlass);
 
+  const gtRoofRails = [];
   for (const side of [1, -1]) {
     const s = side;
     const sw = quadGeometry(
@@ -1958,13 +1961,14 @@ function buildGT(ctx) {
     );
     const sideGlass = add(group, sw, glass, 0, 0, 0, false);
     sideGlass.renderOrder = 2;
+    gtGlass.push(sideGlass);
 
     // pillars
     beamBetween(group, new THREE.Vector3(s * 0.86, 0.93, 0.62), new THREE.Vector3(s * 0.62, 1.265, 0.27), 0.042, carbon);
     beamBetween(group, new THREE.Vector3(s * 0.885, 0.93, -0.34), new THREE.Vector3(s * 0.63, 1.235, -0.32), 0.033, carbon);
     beamBetween(group, new THREE.Vector3(s * 0.86, 0.93, -1.21), new THREE.Vector3(s * 0.615, 1.24, -0.93), 0.055, paint);
     // roof side rail
-    beamBetween(group, new THREE.Vector3(s * 0.625, 1.25, 0.25), new THREE.Vector3(s * 0.625, 1.235, -0.93), 0.034, paint);
+    gtRoofRails.push(beamBetween(group, new THREE.Vector3(s * 0.625, 1.25, 0.25), new THREE.Vector3(s * 0.625, 1.235, -0.93), 0.034, paint));
     // beltline trim under the side glass
     add(group, new RoundedBoxGeometry(0.035, 0.045, 1.82, 2, 0.012), carbon, s * 0.9, 0.935, -0.3, false);
   }
@@ -2186,6 +2190,9 @@ function buildGT(ctx) {
   ctx.wheelZ = [1.42, -1.4];
   ctx.eye = new THREE.Vector3(0, 1.17, 0.95);
   ctx.steeringWheel = steeringWheel;
+  // In cockpit view the solid body shell, roof slab and dark glass block the driver's
+  // view, so they are swapped for the cabin trim, inner glass and headliner built in cockpit.js.
+  ctx.gtCockpit = { hide: [body, roof, roofSpine, wiper, ...gtRoofRails], glass: gtGlass };
 }
 
 /* ── Factory ─────────────────────────────────────────────── */
@@ -2678,6 +2685,11 @@ export function createCar(paintHex, options = {}) {
     setCockpit(on) {
       if (on && !cockpit) cockpit = buildCockpit(ctx);
       if (cockpit) cockpit.root.visible = !!on;
+      const gt = ctx.gtCockpit;
+      if (gt) {
+        for (const m of gt.hide) m.visible = !on;
+        for (const m of gt.glass) m.visible = !on;
+      }
       return on && cockpit ? cockpit.eye : null;
     },
     updateCockpit(info) { if (cockpit && cockpit.root.visible) cockpit.update(info); },

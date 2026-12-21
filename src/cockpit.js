@@ -332,17 +332,37 @@ export function buildCockpit(ctx) {
       leds.push(led);
     }
   } else if (ctx.bodyId === 'gt') {
-    // the GT already has its dash, seats and wheel: add the live cluster, mirror and headliner
+    // The GT already has its dash, seats and wheel. The body shell and roof slab are hidden
+    // in cockpit view (see car.js), so add a dark floor, knee panel, headliner, inner glass
+    // and a mirror. The live cluster sits clear of the GT binnacle box.
     eye = new THREE.Vector3(-0.34, 1.135, -0.2);
     wheel = ctx.steeringWheel;
-    faceEye(add(new THREE.PlaneGeometry(0.27, 0.118), displayMat, -0.34, 1.118, 0.452));
-    add(box(1.22, 0.025, 1.12, 0.01), mat.headliner, 0, 1.232, -0.33);
-    const rv = add(box(0.24, 0.06, 0.02, 0.012), mat.trim, 0, 1.19, 0.2);
-    add(box(0.22, 0.045, 0.004, 0.01), mat.mirror, 0, 1.19, 0.188).rotation.y = Math.PI;
+    // dark cabin floor and panel under the dash so the road is never seen through the shell
+    add(box(1.54, 0.06, 1.5, 0.03), mat.headliner, 0, 0.95, -0.08);
+    add(box(1.5, 0.24, 0.05, 0.02), mat.dash, 0, 0.86, 0.23);
+    // instrument display above the binnacle and its shift-light strip
+    faceEye(add(new THREE.PlaneGeometry(0.27, 0.118), displayMat, -0.34, 1.155, 0.41));
+    // roof lining reaching the windscreen header, with the rear-view mirror hanging from it
+    add(box(1.24, 0.03, 1.24, 0.012), mat.headliner, 0, 1.285, -0.35);
+    add(new THREE.CylinderGeometry(0.007, 0.007, 0.06, 8), mat.trim, 0, 1.245, 0.2);
+    const rv = add(box(0.24, 0.06, 0.02, 0.012), mat.trim, 0, 1.205, 0.2);
+    add(box(0.22, 0.045, 0.004, 0.01), mat.mirror, 0, 1.205, 0.188).rotation.y = Math.PI;
     rv.rotation.x = 0.1;
     for (let i = 0; i < mat.led.length; i++) {
-      const led = add(box(0.016, 0.01, 0.008, 0.003), mat.led[i].clone(), -0.34 + (i - 4.5) * 0.022, 1.175, 0.43);
+      const led = add(box(0.016, 0.01, 0.008, 0.003), mat.led[i].clone(), -0.34 + (i - 4.5) * 0.022, 1.205, 0.385);
       leds.push(led);
+    }
+    // light tinted glass from the inside, replacing the dark exterior panes
+    if (ctx.gtCockpit && ctx.gtCockpit.glass) {
+      const innerGlass = new THREE.MeshPhysicalMaterial({
+        color: 0x9fb6c5, transparent: true, opacity: 0.09, roughness: 0.05, metalness: 0.2,
+        side: THREE.DoubleSide, depthWrite: false, envMapIntensity: 1.2,
+      });
+      for (const g of ctx.gtCockpit.glass) {
+        const pane = new THREE.Mesh(g.geometry, innerGlass);
+        pane.renderOrder = 2;
+        root.add(pane);
+      }
     }
   } else {
     const M = measureRoadCar(ctx);
