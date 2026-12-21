@@ -49,6 +49,9 @@ const aiSeg = $('aiSeg');
 const aiHint = $('aiHint');
 const diffSeg = $('diffSeg');
 const diffHint = $('diffHint');
+const pauseSeg = $('pauseSeg');
+const pauseHint = $('pauseHint');
+const lockHint = $('lockHint');
 const toolbarEl = $('toolbar');
 const itemCountEl = $('itemCount');
 const btnClearItems = $('btnClearItems');
@@ -143,7 +146,10 @@ let authMode = 'login';
 const remoteCars = new Map();
 
 const party = new PartyManager({
-  onAuth: () => updateAuthUI(),
+  onAuth: () => {
+    if (party.session) party.setPaint(paint);
+    updateAuthUI();
+  },
   onMembers: (list) => {
     updatePartyUI();
     syncRemoteCars(list.map((m) => m.id));
@@ -153,6 +159,8 @@ const party = new PartyManager({
     refreshBoardState();
   },
   onState: (state) => handlePartyState(state),
+  onSettings: (settings) => handlePartySettings(settings),
+  onRestart: () => handlePartyRestart(),
   onStart: (payload) => handlePartyStart(payload),
   onError: (message) => {
     setPartyMessage(message);
@@ -225,12 +233,18 @@ const DAMAGE_NOTES = {
   off: 'No crash damage and no body damage. Cars still bump each other.',
 };
 
+const PAUSE_NOTES = {
+  on: 'Esc pauses the race.',
+  off: 'Esc does nothing during a race.',
+};
+
 let quality = 'high';
 let environment = 'sunny';
 let scenery = 'normal';
 let aiEnabled = true;
 let difficulty = 'normal';
 let collisionDamage = true;
+let escPause = true;
 try {
   quality = localStorage.getItem('apex-quality') || 'high';
   environment = localStorage.getItem('apex-environment') || 'sunny';
@@ -238,6 +252,7 @@ try {
   aiEnabled = localStorage.getItem('apex-ai') !== 'off';
   difficulty = localStorage.getItem('apex-difficulty') || 'normal';
   collisionDamage = localStorage.getItem('apex-collision-damage') !== 'off';
+  escPause = localStorage.getItem('apex-esc-pause') !== 'off';
 } catch { /* noop */ }
 if (!DIFFICULTY[difficulty]) difficulty = 'normal';
 if (!QUALITY_NOTES[quality]) quality = 'high';
@@ -255,14 +270,15 @@ function applyQuality(name) {
   qualityHint.textContent = QUALITY_NOTES[quality];
 }
 
-function applyAI(on) {
+function applyAI(on, local = true) {
   aiEnabled = !!on;
-  try { localStorage.setItem('apex-ai', aiEnabled ? 'on' : 'off'); } catch { /* noop */ }
+  if (local) try { localStorage.setItem('apex-ai', aiEnabled ? 'on' : 'off'); } catch { /* noop */ }
   aiSeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', (b.dataset.ai === 'on') === aiEnabled);
   });
   const midRace = race.track && race.mode === 'paused';
   aiHint.textContent = AI_NOTES[aiEnabled ? 'on' : 'off'] + (midRace ? ' Takes effect on the next race.' : '');
+  if (local) broadcastPartySettings();
 }
 
 const DIFF_NOTES = {
@@ -271,15 +287,16 @@ const DIFF_NOTES = {
   hard: 'Rivals corner harder and reach a higher top speed.',
 };
 
-function applyDifficulty(name) {
+function applyDifficulty(name, local = true) {
   difficulty = DIFFICULTY[name] ? name : 'normal';
-  try { localStorage.setItem('apex-difficulty', difficulty); } catch { /* noop */ }
+  if (local) try { localStorage.setItem('apex-difficulty', difficulty); } catch { /* noop */ }
   diffSeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.diff === difficulty);
   });
   diffHint.textContent = DIFF_NOTES[difficulty];
   // takes effect at once, also mid-race
   if (race.rivals) race.rivals.setDifficulty(difficulty);
+  if (local) broadcastPartySettings();
 }
 
 let soundOn = true;
@@ -307,19 +324,20 @@ function applySound(on, vol = volume) {
   volumeEl.disabled = !soundOn;
 }
 
-function applyScenery(name) {
+function applyScenery(name, local = true) {
   scenery = SCENERY_NOTES[name] ? name : 'normal';
-  try { localStorage.setItem('apex-scenery', scenery); } catch { /* noop */ }
+  if (local) try { localStorage.setItem('apex-scenery', scenery); } catch { /* noop */ }
   scenerySeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.scenery === scenery);
   });
   sceneryHint.textContent = SCENERY_NOTES[scenery];
   audio.setAmbience({ scenery, environment });
+  if (local) broadcastPartySettings();
 }
 
-function applyCollisionDamage(on) {
+function applyCollisionDamage(on, local = true) {
   collisionDamage = !!on;
-  try { localStorage.setItem('apex-collision-damage', collisionDamage ? 'on' : 'off'); } catch { /* noop */ }
+  if (local) try { localStorage.setItem('apex-collision-damage', collisionDamage ? 'on' : 'off'); } catch { /* noop */ }
   damageSeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', (b.dataset.damage === 'on') === collisionDamage);
   });
@@ -339,11 +357,12 @@ function applyCollisionDamage(on) {
   }
   if (race.car) race.car.setDamage(collisionDamage && race.phys ? race.phys.damage : 0);
   if (!collisionDamage) for (const rc of remoteCars.values()) rc.car.setDamage(0);
+  if (local) broadcastPartySettings();
 }
 
-function applyEnvironment(name) {
+function applyEnvironment(name, local = true) {
   environment = stage.setEnvironment(name);
-  try { localStorage.setItem('apex-environment', environment); } catch { /* noop */ }
+  if (local) try { localStorage.setItem('apex-environment', environment); } catch { /* noop */ }
   envSeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.env === environment);
   });
@@ -354,6 +373,53 @@ function applyEnvironment(name) {
   if (race.car) race.car.setNight(night);
   if (race.rivals) race.rivals.rivals.forEach((r) => r.car.setNight(night));
   for (const rc of remoteCars.values()) rc.car.setNight(night);
+  if (local) broadcastPartySettings();
+}
+
+function applyEscPause(on, local = true) {
+  escPause = !!on;
+  if (local) try { localStorage.setItem('apex-esc-pause', escPause ? 'on' : 'off'); } catch { /* noop */ }
+  pauseSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', (b.dataset.pause === 'on') === escPause);
+  });
+  pauseHint.textContent = PAUSE_NOTES[escPause ? 'on' : 'off'];
+  if (local) broadcastPartySettings();
+}
+
+/* Every race factor the party owner controls. */
+function partySettings() {
+  return { environment, scenery, aiEnabled, difficulty, collisionDamage, escPause };
+}
+
+function broadcastPartySettings() {
+  if (party.isHost()) party.broadcastSettings(partySettings());
+}
+
+function isPartyGuest() {
+  return party.inParty() && !party.isHost();
+}
+
+function canEditTrack() {
+  return !isPartyGuest();
+}
+
+/* Party guests can drive and pick their own paint, but only the owner changes the track and race factors. */
+function lockTrackControls() {
+  const guest = isPartyGuest();
+  toolbarEl.classList.toggle('is-locked', guest);
+  lockHint.hidden = !guest;
+  toolbarEl.querySelectorAll('.tool, #hillSizeSeg button, #scenerySeg button, #envSeg button, #aiSeg button, #diffSeg button, #pauseSeg button, #damageSeg button')
+    .forEach((b) => { b.disabled = guest; });
+  btnRandom.disabled = guest;
+  btnClear.disabled = guest;
+  if (guest && drawing) drawing = false;
+  updateToolbar();
+}
+
+function guardTrackEdit() {
+  if (canEditTrack()) return true;
+  showToast('THE HOST CONTROLS THE TRACK SETTINGS', true, 1500);
+  return false;
 }
 
 /* ── Canvas sizing ───────────────────────────────────────── */
@@ -746,6 +812,10 @@ function randomLoop() {
 
 board.addEventListener('pointerdown', (e) => {
   if (race.mode !== 'menu') return;
+  if (!canEditTrack()) {
+    setTip('Only the party owner can change the track', true);
+    return;
+  }
   if (tool !== 'draw' && previewPx) {
     placeOrRemove({ x: e.clientX, y: e.clientY });
     return;
@@ -813,8 +883,9 @@ function updateToolbar() {
   itemCountEl.textContent = parts.length ? parts.join(' · ') : 'Nothing placed';
   const list = toolList(tool);
   btnClearItems.textContent = tool === 'draw' ? 'Remove all' : `Remove all ${tool === 'boost' ? 'boost pads' : `${tool}s`}`;
-  btnClearItems.disabled = tool === 'draw' ? !parts.length : !list.length;
-  btnPost.disabled = !worldPts || !previewPx;
+  const guest = isPartyGuest();
+  btnClearItems.disabled = guest || (tool === 'draw' ? !parts.length : !list.length);
+  btnPost.disabled = guest || !worldPts || !previewPx;
   refreshProfile();
 }
 
@@ -1113,16 +1184,21 @@ function drawElevationTint(g) {
 }
 
 toolbarEl.querySelectorAll('.tool').forEach((btn) => {
-  btn.addEventListener('click', () => setTool(btn.dataset.tool));
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    setTool(btn.dataset.tool);
+  });
 });
 hillSizeSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
     hillSize = HILL_HEIGHTS[btn.dataset.hill] ? btn.dataset.hill : 'medium';
     hillSizeSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('is-active', b === btn));
     setTool('hill');
   });
 });
 btnClearItems.addEventListener('click', () => {
+  if (!guardTrackEdit()) return;
   if (tool === 'jump' || tool === 'draw') jumpsU = [];
   if (tool === 'hill' || tool === 'draw') hills = [];
   if (tool === 'boost' || tool === 'draw') boostsU = [];
@@ -1133,11 +1209,13 @@ btnClearItems.addEventListener('click', () => {
 });
 
 btnRandom.addEventListener('click', () => {
+  if (!guardTrackEdit()) return;
   draft = [];
   randomLoop();
 });
 
 btnClear.addEventListener('click', () => {
+  if (!guardTrackEdit()) return;
   clearShape();
   setTip('Board cleared. Draw a new loop.');
 });
@@ -1725,8 +1803,8 @@ function readInput() {
 
 function startRace(fromParty = false) {
   if (!worldPts) return;
-  if (!fromParty && party.inParty() && !party.isHost()) {
-    showToast('THE HOST STARTS THE PARTY RACE', true, 1500);
+  if (!fromParty && isPartyGuest()) {
+    showToast('THE HOST STARTS THE PARTY RACE', true, 1600);
     return;
   }
   setupWorld();
@@ -1756,6 +1834,9 @@ function startRace(fromParty = false) {
       env: environment,
       scenery,
       collisionDamage,
+      aiEnabled,
+      difficulty,
+      escPause,
     });
   }
 }
@@ -1767,8 +1848,20 @@ function startRaceAudio() {
   audio.setPaused(false);
 }
 
-function restartRace() {
+function restartRace(fromParty = false) {
   if (!race.track) return;
+  if (!fromParty) {
+    if (isPartyGuest()) {
+      showToast('THE HOST RESTARTS THE PARTY RACE', true, 1600);
+      return;
+    }
+    if (party.isHost()) party.broadcastRestart();
+  }
+  homeEl.hidden = true;
+  settingsEl.hidden = true;
+  partyPanel.hidden = true;
+  menuEl.hidden = true;
+  homeMenuEl.hidden = false;
   race.phys.reset();
   race.car.setDamage(0);
   pitStatusEl.hidden = true;
@@ -1793,6 +1886,7 @@ function restartRace() {
   race.lapColors = [];
   race.topSpeed = 0;
   resetSectors();
+  if (race.rivals) race.rivals.setDifficulty(difficulty);
   resultsEl.hidden = true;
   resCommunityEl.hidden = true;
   hud.hidden = false;
@@ -1857,9 +1951,10 @@ function openBoard() {
 function refreshBoardState() {
   if (race.mode !== 'menu') return;
   updateToolbar();
-  const guest = party.inParty() && !party.isHost();
+  const guest = isPartyGuest();
+  lockTrackControls();
   btnDrive.disabled = guest || !worldPts;
-  if (guest) setTip('Party race: the host starts the race from their board');
+  if (guest) setTip('Party race: the host picks the track and race settings');
   else if (raceSource) setTip(`Community track: “${raceSource.name}” — press Drive to race it`);
   else setTip(worldPts ? 'Circuit ready — press Drive' : 'Drag a loop on the map — or press Random track');
 }
@@ -1916,6 +2011,10 @@ function handleEscape() {
   } else if (race.mode === 'home') {
     if (!settingsEl.hidden) closeSettings();
   } else {
+    if (!escPause) {
+      showToast('ESC PAUSE IS OFF', true, 1000);
+      return;
+    }
     pauseRace();
   }
 }
@@ -1923,7 +2022,6 @@ function handleEscape() {
 function openSettings() {
   settingsEl.hidden = false;
   homeMenuEl.hidden = true;
-  applyAI(aiEnabled);
 }
 
 function closeSettings() {
@@ -1931,8 +2029,14 @@ function closeSettings() {
   homeMenuEl.hidden = false;
 }
 
-$('btnAgain').addEventListener('click', restartRace);
-$('btnNew').addEventListener('click', backToBoard);
+$('btnAgain').addEventListener('click', () => restartRace());
+$('btnNew').addEventListener('click', () => {
+  if (isPartyGuest()) {
+    showToast('THE HOST CONTROLS THE PARTY RACE', true, 1600);
+    return;
+  }
+  backToBoard();
+});
 btnDrive.addEventListener('click', () => startRace(false));
 btnResume.addEventListener('click', resumeRace);
 $('btnDraw').addEventListener('click', openBoard);
@@ -1943,19 +2047,40 @@ qualitySeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applyQuality(btn.dataset.q));
 });
 diffSeg.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => applyDifficulty(btn.dataset.diff));
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyDifficulty(btn.dataset.diff);
+  });
 });
 aiSeg.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => applyAI(btn.dataset.ai === 'on'));
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyAI(btn.dataset.ai === 'on');
+  });
 });
 envSeg.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => applyEnvironment(btn.dataset.env));
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyEnvironment(btn.dataset.env);
+  });
 });
 scenerySeg.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => applyScenery(btn.dataset.scenery));
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyScenery(btn.dataset.scenery);
+  });
 });
 damageSeg.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => applyCollisionDamage(btn.dataset.damage === 'on'));
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyCollisionDamage(btn.dataset.damage === 'on');
+  });
+});
+pauseSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyEscPause(btn.dataset.pause === 'on');
+  });
 });
 soundSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applySound(btn.dataset.sound === 'on'));
@@ -2012,6 +2137,7 @@ lightsBtn.addEventListener('click', () => {
 /* ── Co-op party: login, lobby and remote cars ───────────── */
 
 let partyClock = 0;
+let lastPartyStart = null;
 
 function setPartyMessage(text, ok = false) {
   const el = !authView.hidden ? authMsgEl : (!partyRoomEl.hidden ? roomStatusEl : partyHomeMsgEl);
@@ -2039,6 +2165,7 @@ function updatePartyUI() {
     partyTagEl.textContent = 'Not logged in';
   }
   partyTagEl.classList.toggle('is-live', !!info);
+  lockTrackControls();
 
   if (info) {
     partyHudEl.hidden = false;
@@ -2067,12 +2194,12 @@ function updatePartyUI() {
   memberCountEl.textContent = String(info.count);
   roomStatusEl.textContent = info.isHost
     ? (info.count > 1
-      ? 'Party is live. Open Draw track and press Drive to start every driver in the race.'
+      ? 'Party is live. Open Draw track, set the race factors and press Drive.'
       : 'Waiting for friends. Share the code above, then open Draw track and press Drive.')
-    : 'Connected. Wait for the host to start the race from Draw track.';
+    : 'Connected. Wait for the party owner to start the race from Draw track.';
   roomHintEl.textContent = info.isHost
-    ? 'Your track, paint and environment are sent to every guest when you press Drive.'
-    : 'You drive your own car. The host picks the track and environment.';
+    ? 'You control the track, environment, AI drivers, damage and Esc pause. Press R to restart every driver.'
+    : 'You drive your own car and pick your own paint. The party owner controls the track and race settings.';
 
   partyMembersEl.innerHTML = '';
   info.members.forEach((m) => {
@@ -2246,6 +2373,7 @@ function currentLayout() {
 }
 
 btnPost.addEventListener('click', () => {
+  if (!guardTrackEdit()) return;
   if (!worldPts || !shapeMeta) return;
   communityPanel.openPost(currentLayout(), shapeMeta.lapLen, (track) => {
     // your own laps on it now count on its leaderboard
@@ -2320,29 +2448,68 @@ function syncRemoteCars(ids) {
   }
 }
 
+/* Car colour and parts a party driver chose in their garage. */
+function remoteCarConfig(state) {
+  const raw = state && typeof state.config === 'object' && state.config ? state.config : {};
+  const hasBody = (id) => CAR_BODIES.some((b) => b.id === id);
+  const body = hasBody(raw.body) ? raw.body : (hasBody(state.body) ? state.body : 'gt');
+  const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+  return {
+    body,
+    rim: typeof raw.rim === 'string' ? raw.rim : undefined,
+    wing: typeof raw.wing === 'string' ? raw.wing : undefined,
+    livery: typeof raw.livery === 'string' ? raw.livery : undefined,
+    accent: isHex(raw.accent) ? raw.accent : undefined,
+    number: raw.number,
+  };
+}
+
 function handlePartyState(state) {
   if (!state || state.id === party.selfId) return;
   if (!race.track || !['countdown', 'race', 'done'].includes(race.mode)) return;
   const q = Array.isArray(state.quat)
     ? new THREE.Quaternion(state.quat[0], state.quat[1], state.quat[2], state.quat[3])
     : new THREE.Quaternion().setFromAxisAngle(UP, state.yaw || 0);
+  const hex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+  const paintHex = hex(state.paint) ? state.paint : '#e9e6df';
+  const cfg = remoteCarConfig(state);
+  const cfgKey = JSON.stringify(cfg);
 
   let rc = remoteCars.get(state.id);
   if (!rc) {
-    const car = createCar(state.paint || '#e9e6df', { body: typeof state.body === 'string' ? state.body : 'gt' });
+    const car = createCar(paintHex, cfg);
     car.setNight(isNightEnv(environment));
     car.group.position.set(state.x, state.y, state.z);
     car.group.quaternion.copy(q);
     stage.scene.add(car.group);
     rc = {
       car,
-      paint: state.paint || '#e9e6df',
+      paint: paintHex,
+      cfgKey,
       x: state.x, y: state.y, z: state.z,
       target: null, contact: 0, ox: 0, oz: 0,
     };
     remoteCars.set(state.id, rc);
+  } else if (rc.cfgKey !== cfgKey) {
+    // the driver changed body, rims, wing, livery or decal: rebuild their car where it is
+    const p = rc.car.group.position.clone();
+    const q0 = rc.car.group.quaternion.clone();
+    const lightsOn = !!(rc.target && rc.target.lights);
+    disposeCar(rc.car);
+    const car = createCar(paintHex, cfg);
+    car.setNight(isNightEnv(environment));
+    car.setHeadlights(lightsOn);
+    car.group.position.copy(p);
+    car.group.quaternion.copy(q0);
+    stage.scene.add(car.group);
+    rc.car = car;
+    rc.cfgKey = cfgKey;
+    rc.paint = paintHex;
+  } else if (rc.paint !== paintHex) {
+    // paint-only change: recolour in place
+    rc.paint = paintHex;
+    rc.car.setPaint(paintHex);
   }
-  if (typeof state.paint === 'string') rc.paint = state.paint;
   rc.target = {
     x: state.x, y: state.y, z: state.z,
     speed: state.speed || 0,
@@ -2458,16 +2625,44 @@ function resolveRemoteContacts(phys, dt) {
   }
 }
 
+function handlePartySettings(settings) {
+  if (!settings || party.isHost()) return;
+  if (typeof settings.environment === 'string') applyEnvironment(settings.environment, false);
+  if (typeof settings.scenery === 'string') applyScenery(settings.scenery, false);
+  if (typeof settings.aiEnabled === 'boolean') applyAI(settings.aiEnabled, false);
+  if (typeof settings.difficulty === 'string' && DIFFICULTY[settings.difficulty]) {
+    applyDifficulty(settings.difficulty, false);
+  }
+  if (typeof settings.collisionDamage === 'boolean') applyCollisionDamage(settings.collisionDamage, false);
+  if (typeof settings.escPause === 'boolean') applyEscPause(settings.escPause, false);
+}
+
+function handlePartyRestart() {
+  if (party.isHost()) return;
+  if (race.track) {
+    restartRace(true);
+  } else if (lastPartyStart) {
+    handlePartyStart(lastPartyStart);
+  }
+}
+
 function handlePartyStart(payload) {
   if (!payload || !Array.isArray(payload.pts) || payload.pts.length < 3) return;
   if (party.isHost()) return;
+  lastPartyStart = payload;
   partyPanel.hidden = true;
   homeEl.hidden = true;
   settingsEl.hidden = true;
   homeMenuEl.hidden = false;
-  if (payload.env) applyEnvironment(payload.env);
-  if (payload.scenery) applyScenery(payload.scenery);
-  if (typeof payload.collisionDamage === 'boolean') applyCollisionDamage(payload.collisionDamage);
+  if (payload.env) applyEnvironment(payload.env, false);
+  if (payload.scenery) applyScenery(payload.scenery, false);
+  if (typeof payload.collisionDamage === 'boolean') applyCollisionDamage(payload.collisionDamage, false);
+  if (typeof payload.aiEnabled === 'boolean') applyAI(payload.aiEnabled, false);
+  if (typeof payload.difficulty === 'string' && DIFFICULTY[payload.difficulty]) {
+    applyDifficulty(payload.difficulty, false);
+  }
+  if (typeof payload.escPause === 'boolean') applyEscPause(payload.escPause, false);
+  lockTrackControls();
   worldPts = payload.pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
   const frac = (u) => Number.isFinite(u) && u >= 0 && u < 1;
   jumpsU = Array.isArray(payload.jumps) ? payload.jumps.filter(frac).slice(0, MAX_JUMPS) : [];
@@ -2895,6 +3090,15 @@ function update(dt) {
         brake: input.brake === 1 || input.handbrake,
         quat: [q.x, q.y, q.z, q.w],
         body: carConfig.body,
+        paint,
+        config: {
+          body: carConfig.body,
+          rim: carConfig.rim,
+          wing: carConfig.wing,
+          livery: carConfig.livery,
+          accent: carConfig.accent,
+          number: carConfig.number,
+        },
         damage: race.phys.damage,
         parts: race.phys.parts,
         lights: headlights,
@@ -2943,11 +3147,14 @@ applyDifficulty(difficulty);
 applyEnvironment(environment);
 applyScenery(scenery);
 applyCollisionDamage(collisionDamage);
+applyEscPause(escPause, false);
 applyHeadlights(headlights);
 applySound(soundOn, volume);
 syncBoardPaint();
 party.restoreSession();
+if (party.session) party.setPaint(paint);
 updateAuthUI();
+lockTrackControls();
 setTip('Drag a loop on the map — or press Random track');
 homeEl.hidden = false;
 menuEl.hidden = true;
@@ -2964,6 +3171,9 @@ if (import.meta.env.DEV) {
     get environment() { return environment; },
     get scenery() { return scenery; },
     get aiEnabled() { return aiEnabled; },
+    get difficulty() { return difficulty; },
+    get collisionDamage() { return collisionDamage; },
+    get escPause() { return escPause; },
     get previewPx() { return previewPx; },
     get jumpsU() { return jumpsU; },
   };

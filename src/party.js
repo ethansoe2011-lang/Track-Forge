@@ -454,6 +454,10 @@ export class PartyManager {
       this._emitMembers();
     } else if (msg.type === 'state' && msg.state) {
       this.handlers.onState?.(msg.state);
+    } else if (msg.type === 'settings' && msg.settings) {
+      this.handlers.onSettings?.(msg.settings);
+    } else if (msg.type === 'restart') {
+      this.handlers.onRestart?.();
     } else if (msg.type === 'start' && msg.payload) {
       this.handlers.onStart?.(msg.payload);
     } else if (msg.type === 'closed') {
@@ -491,7 +495,8 @@ export class PartyManager {
   sendState(state) {
     const p = this.party;
     if (!p || !this.session) return;
-    const payload = { ...state, id: this.selfId, name: this.session.name, paint: this.paint };
+    const paint = typeof state.paint === 'string' && /^#[0-9a-f]{6}$/i.test(state.paint) ? state.paint : this.paint;
+    const payload = { ...state, id: this.selfId, name: this.session.name, paint };
     if (p.isHost) {
       this._broadcast({ type: 'state', state: payload });
     } else if (p.hostConn?.open) {
@@ -503,5 +508,19 @@ export class PartyManager {
     const p = this.party;
     if (!p || !p.isHost) return;
     this._broadcast({ type: 'start', payload });
+  }
+
+  /* Host-only race factors: environment, scenery, AI, difficulty, damage and Esc pause. */
+  broadcastSettings(settings) {
+    const p = this.party;
+    if (!p || !p.isHost) return;
+    this._broadcast({ type: 'settings', settings });
+  }
+
+  /* Host-only restart: every driver starts the same race again. */
+  broadcastRestart() {
+    const p = this.party;
+    if (!p || !p.isHost) return;
+    this._broadcast({ type: 'restart' });
   }
 }

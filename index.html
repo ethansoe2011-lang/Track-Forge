@@ -48,38 +48,6 @@
           <label class="slider-row"><span>Volume</span><input type="range" id="volume" min="0" max="100" step="1" value="80" /><b id="volumeVal">80</b></label>
         </div>
 
-        <div class="setting-group">
-          <p class="eyebrow">AI DRIVERS</p>
-          <div class="seg" id="aiSeg">
-            <button type="button" data-ai="on">On</button>
-            <button type="button" data-ai="off">Off</button>
-          </div>
-          <p class="hint" id="aiHint"></p>
-        </div>
-
-        <div class="setting-group">
-          <p class="eyebrow">RIVAL DIFFICULTY</p>
-          <div class="seg" id="diffSeg">
-            <button type="button" data-diff="easy">Easy</button>
-            <button type="button" data-diff="normal">Normal</button>
-            <button type="button" data-diff="hard">Hard</button>
-          </div>
-          <p class="hint" id="diffHint"></p>
-        </div>
-
-        <div class="setting-group">
-          <p class="eyebrow">ENVIRONMENT</p>
-          <div class="env-grid" id="envSeg">
-            <button type="button" data-env="sunny"><b>Sunny</b><i>Clear and bright</i></button>
-            <button type="button" data-env="cloudy"><b>Cloudy</b><i>Soft grey light</i></button>
-            <button type="button" data-env="rainy"><b>Rainy</b><i>Wet track and rain</i></button>
-            <button type="button" data-env="snowy"><b>Snowy</b><i>Snow and ice</i></button>
-            <button type="button" data-env="sunset"><b>Sunset</b><i>Low orange sun</i></button>
-            <button type="button" data-env="evening"><b>Evening</b><i>Night race lights</i></button>
-          </div>
-          <p class="hint" id="envHint"></p>
-        </div>
-
         <button id="btnSettingsBack" class="btn ghost wide-btn">Back</button>
       </div>
 
@@ -164,6 +132,7 @@
     <div id="boardTip" class="board-tip">Drag a loop on the map</div>
 
     <aside id="toolbar" class="toolbar" aria-label="Track tools">
+      <p id="lockHint" class="hint lock-hint" hidden>Only the party owner can change the track and race settings.</p>
       <p class="eyebrow">TOOLS</p>
       <button type="button" class="tool is-active" data-tool="draw"><b>Draw track</b><i>Drag a new loop</i></button>
       <button type="button" class="tool" data-tool="jump"><b>Jump ramp</b><i>Click the track to add one. Click a jump to remove it.</i></button>
@@ -188,6 +157,39 @@
         <button type="button" data-scenery="mountain">Mountain</button>
       </div>
       <p class="hint" id="sceneryHint">Grass, trees and one grandstand.</p>
+
+      <p class="eyebrow tool-sep">ENVIRONMENT</p>
+      <div class="env-grid" id="envSeg">
+        <button type="button" data-env="sunny"><b>Sunny</b><i>Clear and bright</i></button>
+        <button type="button" data-env="cloudy"><b>Cloudy</b><i>Soft grey light</i></button>
+        <button type="button" data-env="rainy"><b>Rainy</b><i>Wet track and rain</i></button>
+        <button type="button" data-env="snowy"><b>Snowy</b><i>Snow and ice</i></button>
+        <button type="button" data-env="sunset"><b>Sunset</b><i>Low orange sun</i></button>
+        <button type="button" data-env="evening"><b>Evening</b><i>Night race lights</i></button>
+      </div>
+      <p class="hint" id="envHint"></p>
+
+      <p class="eyebrow tool-sep">AI DRIVERS</p>
+      <div class="seg" id="aiSeg">
+        <button type="button" data-ai="on">On</button>
+        <button type="button" data-ai="off">Off</button>
+      </div>
+      <p class="hint" id="aiHint"></p>
+
+      <p class="eyebrow tool-sep">RIVAL DIFFICULTY</p>
+      <div class="seg" id="diffSeg">
+        <button type="button" data-diff="easy">Easy</button>
+        <button type="button" data-diff="normal">Normal</button>
+        <button type="button" data-diff="hard">Hard</button>
+      </div>
+      <p class="hint" id="diffHint"></p>
+
+      <p class="eyebrow tool-sep">ESC PAUSE</p>
+      <div class="seg" id="pauseSeg">
+        <button type="button" data-pause="on" class="is-active">On</button>
+        <button type="button" data-pause="off">Off</button>
+      </div>
+      <p class="hint" id="pauseHint">On: Esc pauses the race. Off: Esc does nothing during a race.</p>
 
       <p class="eyebrow tool-sep">COLLISION DAMAGE</p>
       <div class="seg" id="damageSeg">

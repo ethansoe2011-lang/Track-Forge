@@ -827,6 +827,37 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
   color: var(--dim);
 }
 
+.toolbar .env-grid {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.toolbar .env-grid button {
+  padding: 7px 8px 6px;
+}
+
+.toolbar .env-grid button b { font-size: 9.5px; }
+.toolbar .env-grid button i { font-size: 8.5px; }
+
+.toolbar .lock-hint {
+  margin: 0 0 4px;
+  padding: 7px 8px;
+  border: 1px solid rgba(255, 90, 31, 0.45);
+  border-radius: 6px;
+  background: rgba(255, 90, 31, 0.12);
+  color: #ffd9c9;
+}
+
+.toolbar.is-locked .tool,
+.toolbar.is-locked .seg button,
+.toolbar.is-locked .env-grid button,
+.toolbar.is-locked .tool-clear {
+  opacity: 0.4;
+  cursor: default;
+  pointer-events: none;
+  transform: none;
+}
+
 /* ── Co-op party overlay ─────────────────────────────────── */
 
 .overlay {
