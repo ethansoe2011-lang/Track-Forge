@@ -2615,25 +2615,24 @@ export function createCar(paintHex, options = {}) {
     color: 0xfff0d2, map: beamPoolTexture(), transparent: true, opacity: 0.5,
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
-  const pool = new THREE.Mesh(new THREE.PlaneGeometry(7.5, 17), glowMat);
+  const pool = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 21), glowMat);
   pool.rotation.x = -Math.PI / 2;
-  pool.position.set(centerX, 0.05, frontZ + 8.8);
+  pool.position.set(centerX, 0.05, frontZ + 10.2);
   pool.renderOrder = 1;
   beams.add(pool);
   const coneMat = new THREE.MeshBasicMaterial({
-    color: 0xfff3dc, alphaMap: beamFadeTexture(), transparent: true, opacity: 0.12,
+    color: 0xfff3dc, alphaMap: beamFadeTexture(), transparent: true, opacity: 0.1,
     blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
   });
-  const coneLen = 11;
-  const coneGeo = new THREE.ConeGeometry(1.5, coneLen, 20, 1, true);
+  // one wide cone from the nose centre so both lamps read as a single joined beam
+  const coneLen = 12;
+  const coneGeo = new THREE.ConeGeometry(1.9, coneLen, 24, 1, true);
   coneGeo.rotateX(-Math.PI / 2);
   coneGeo.translate(0, 0, coneLen / 2);
-  for (const p of lamps) {
-    const cone = new THREE.Mesh(coneGeo, coneMat);
-    cone.position.copy(p);
-    cone.rotation.x = 0.07;
-    beams.add(cone);
-  }
+  const cone = new THREE.Mesh(coneGeo, coneMat);
+  cone.position.set(centerX, (lamps[0].y + lamps[1].y) / 2, frontZ - 0.05);
+  cone.rotation.x = 0.055;
+  beams.add(cone);
   const spots = [];
   const applyLamps = () => {
     const on = state.lights;
@@ -2641,9 +2640,9 @@ export function createCar(paintHex, options = {}) {
     headMat.emissiveIntensity = on ? (state.night ? 7 : 5) : (state.night ? 4.6 : 2.8);
     drlMat.emissiveIntensity = state.night ? 3.4 : 2.2;
     if (!state.brake) tailMat.emissiveIntensity = on || state.night ? 2.0 : 0.9;
-    glowMat.opacity = state.night ? 0.62 : 0.3;
-    coneMat.opacity = state.night ? 0.16 : 0.05;
-    for (const sp of spots) sp.intensity = on ? (state.night ? 90 : 45) : 0;
+    glowMat.opacity = state.night ? 0.58 : 0.28;
+    coneMat.opacity = state.night ? 0.12 : 0.04;
+    for (const sp of spots) sp.intensity = on ? (state.night ? 105 : 50) : 0;
   };
 
   /* ── In-car cockpit, built the first time the cockpit camera is used ── */
@@ -2669,16 +2668,16 @@ export function createCar(paintHex, options = {}) {
       state.lights = !!on;
       applyLamps();
     },
-    // real spot lights that light the road; only worth it on the player's car
+    // real spot light that lights the road; only worth it on the player's car.
+    // One wide, soft lamp aimed just ahead of the nose merges both beams into one patch.
     addLampLights() {
       if (spots.length) return;
-      for (const p of lamps) {
-        const sp = new THREE.SpotLight(0xfff1d8, 0, 90, 0.42, 0.55, 1.3);
-        sp.position.copy(p);
-        sp.target.position.set(p.x, 0, p.z + 22);
-        group.add(sp, sp.target);
-        spots.push(sp);
-      }
+      const p = new THREE.Vector3(centerX, (lamps[0].y + lamps[1].y) / 2, frontZ + 0.05);
+      const sp = new THREE.SpotLight(0xfff1d8, 0, 90, 0.62, 0.9, 1.35);
+      sp.position.copy(p);
+      sp.target.position.set(centerX, 0, p.z + 20);
+      group.add(sp, sp.target);
+      spots.push(sp);
       applyLamps();
     },
     // returns the cockpit eye (car space) or null when switched off
@@ -2696,25 +2695,24 @@ export function createCar(paintHex, options = {}) {
   };
 }
 
-/* Soft light pool for the road ahead: two lobes that merge into one long patch. */
+/* Soft light pool for the road ahead: one long, wide patch that fades out smoothly. */
 function beamPoolTexture() {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 256;
   const g = c.getContext('2d');
-  // canvas top is the end nearest the car; each lobe is an ellipse that fades out before the edges
-  for (const cx of [43, 85]) {
-    g.save();
-    g.translate(cx, 0);
-    g.scale(0.34, 1);
-    const grad = g.createRadialGradient(0, 22, 4, 0, 112, 112);
-    grad.addColorStop(0, 'rgba(255,255,255,0.9)');
-    grad.addColorStop(0.45, 'rgba(255,255,255,0.35)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = grad;
-    g.fillRect(-200, 0, 400, 256);
-    g.restore();
-  }
+  // canvas top is the end nearest the car; one broad ellipse with no separate hotspots
+  g.save();
+  g.translate(64, 70);
+  g.scale(0.62, 1.55);
+  const grad = g.createRadialGradient(0, 0, 2, 0, 0, 112);
+  grad.addColorStop(0, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(0.35, 'rgba(255,255,255,0.58)');
+  grad.addColorStop(0.7, 'rgba(255,255,255,0.22)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(-120, -90, 240, 260);
+  g.restore();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;

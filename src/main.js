@@ -1481,13 +1481,7 @@ function setupWorld() {
   car.setDamage(0);
   pitStatusEl.hidden = true;
   // co-op parties use a small grid so drivers never start on top of each other
-  const partyInfo = party.getPartyInfo();
-  if (partyInfo) {
-    const slot = Math.max(0, partyInfo.members.findIndex((m) => m.id === partyInfo.selfId));
-    const grid = [[-1.9, 0], [1.9, 0], [-1.9, -6], [1.9, -6], [-3.3, 0], [3.3, 0]];
-    const [gridLat, gridS] = grid[slot % grid.length];
-    if (slot > 0) phys.reset(gridS, gridLat);
-  }
+  applyPartyGrid(phys);
   car.group.position.copy(phys.pos);
 
   // rivals get a random mix of garage bodies
@@ -1497,7 +1491,6 @@ function setupWorld() {
   stage.scene.add(rivals.group);
   rivals.rivals.forEach((r) => {
     r.car.setNight(night);
-    r.car.setHeadlights(headlights);
   });
 
   race.track = track;
@@ -1536,7 +1529,7 @@ function setupWorld() {
   lastTimeEl.textContent = '--:--.---';
   speedEl.textContent = '0';
   gearEl.textContent = 'N';
-  posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : '—';
+  posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : (party.inParty() ? 'PARTY' : '—');
 
   stage.setSunTarget(phys.pos);
 }
@@ -1694,14 +1687,36 @@ function finishLap() {
   audio.crowdCheer(0.5);
 }
 
+/* Party grid: the owner takes slot 0, guests line up beside and behind. */
+function applyPartyGrid(phys) {
+  const partyInfo = party.getPartyInfo();
+  if (!partyInfo) {
+    phys.reset();
+    return;
+  }
+  const slot = Math.max(0, partyInfo.members.findIndex((m) => m.id === partyInfo.selfId));
+  const grid = [[-1.9, 0], [1.9, 0], [-1.9, -6], [1.9, -6], [-3.3, 0], [3.3, 0]];
+  const [gridLat, gridS] = grid[slot % grid.length];
+  phys.reset(gridS, gridLat);
+}
+
+/* Where this driver stands against AI rivals and the other party drivers. */
+function raceStandings() {
+  const others = [];
+  if (race.rivals) for (const r of race.rivals.rivals) others.push(r.total);
+  for (const rc of remoteCars.values()) {
+    if (rc.target) others.push(rc.progress || 0);
+  }
+  const place = 1 + others.filter((p) => p > race.progress).length;
+  return { place, field: others.length + 1 };
+}
+
 function finishRace() {
   race.mode = 'done';
   race.total = race.lapTimes.reduce((a, b) => a + b, 0);
   $('resTotal').textContent = fmt(race.total);
-  const hasRivals = !!race.rivals && race.rivals.rivals.length > 0;
-  const place = hasRivals ? race.rivals.playerPosition(race.progress) : 1;
-  const fieldSize = hasRivals ? race.rivals.rivals.length + 1 : 1;
-  $('resPlace').textContent = hasRivals
+  const { place, field: fieldSize } = raceStandings();
+  $('resPlace').textContent = fieldSize > 1
     ? `POSITION ${place} / ${fieldSize}`
     : (party.inParty() ? 'PARTY RACE' : 'SOLO RUN');
   const list = $('resLaps');
@@ -1862,17 +1877,18 @@ function restartRace(fromParty = false) {
   partyPanel.hidden = true;
   menuEl.hidden = true;
   homeMenuEl.hidden = false;
-  race.phys.reset();
+  applyPartyGrid(race.phys);
   race.car.setDamage(0);
   pitStatusEl.hidden = true;
   race.car.group.position.copy(race.phys.pos);
   race.distance = 0;
   race.progress = 0;
+  for (const rc of remoteCars.values()) rc.progress = 0;
   if (race.rivals) {
     race.rivals.reset();
     posEl.textContent = race.rivals.rivals.length
       ? `${race.rivals.rivals.length + 1} / ${race.rivals.rivals.length + 1}`
-      : '—';
+      : (party.inParty() ? 'PARTY' : '—');
   }
   race.lastS = race.phys.info.s;
   race.lap = 1;
@@ -2124,7 +2140,6 @@ function applyHeadlights(on, announce = false) {
   lightsBtn.setAttribute('aria-pressed', String(headlights));
   lightsBtn.querySelector('b').textContent = headlights ? 'ON' : 'OFF';
   if (race.car) race.car.setHeadlights(headlights);
-  if (race.rivals) race.rivals.rivals.forEach((r) => r.car.setHeadlights(headlights));
   if (announce) showToast(headlights ? 'HEADLIGHTS ON' : 'HEADLIGHTS OFF', true, 800);
 }
 
@@ -2510,6 +2525,7 @@ function handlePartyState(state) {
     rc.paint = paintHex;
     rc.car.setPaint(paintHex);
   }
+  rc.progress = Number.isFinite(Number(state.progress)) ? Number(state.progress) : 0;
   rc.target = {
     x: state.x, y: state.y, z: state.z,
     speed: state.speed || 0,
@@ -2873,8 +2889,9 @@ function updateHud() {
   updateDamageReport(phys);
 
   if (race.rivals) {
-    posEl.textContent = race.rivals.rivals.length
-      ? `${race.rivals.playerPosition(race.progress)} / ${race.rivals.rivals.length + 1}`
+    const { place, field } = raceStandings();
+    posEl.textContent = field > 1
+      ? `${place} / ${field}`
       : (party.inParty() ? 'PARTY' : '—');
   }
 
@@ -3102,6 +3119,7 @@ function update(dt) {
         damage: race.phys.damage,
         parts: race.phys.parts,
         lights: headlights,
+        progress: race.progress,
       });
     }
     updateRemoteCars(dt);
