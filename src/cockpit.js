@@ -179,7 +179,9 @@ function measureRoadCar(ctx) {
   const dashTop = wsY + 0.02;
   const wheelZ = wsZ - 0.48;
   const eyeZ = Math.max(cab.min.z + 0.3, wheelZ - 0.55);
-  const eyeY = Math.max(dashTop + 0.12, Math.min(roofY - 0.06, dashTop + 0.27));
+  // Roof and dark glass are hidden in cockpit view, so sit a little higher over the dash
+  // and give the driver a clear view down the road.
+  const eyeY = Math.max(dashTop + 0.26, roofY - 0.04);
   // highest point of the body skin across the cabin at z, so the tub floor covers it all
   const floor = (z) => Math.max(bodyTop(0, z), bodyTop(driverX, z), bodyTop(-driverX, z), bodyTop(driverX * 1.6, z));
   const halfAt = (y, z) => {
@@ -332,24 +334,18 @@ export function buildCockpit(ctx) {
       leds.push(led);
     }
   } else if (ctx.bodyId === 'gt') {
-    // The GT already has its dash, seats and wheel. The body shell and roof slab are hidden
-    // in cockpit view (see car.js), so add a dark floor, knee panel, headliner, inner glass
-    // and a mirror. The live cluster sits clear of the GT binnacle box.
-    eye = new THREE.Vector3(-0.34, 1.135, -0.2);
-    wheel = ctx.steeringWheel;
+    // The GT already has its dash and seats. The body shell, roof slab, roof trim and old
+    // wheel are hidden in cockpit view (see car.js). Sit higher over the dash and use a
+    // smaller, lower wheel so the road is clear.
+    eye = new THREE.Vector3(-0.34, 1.235, -0.18);
+    wheel = makeWheel(-0.34, 0.97, 0.24, -0.38, 0.15);
     // dark cabin floor and panel under the dash so the road is never seen through the shell
     add(box(1.54, 0.06, 1.5, 0.03), mat.headliner, 0, 0.95, -0.08);
     add(box(1.5, 0.24, 0.05, 0.02), mat.dash, 0, 0.86, 0.23);
     // instrument display above the binnacle and its shift-light strip
-    faceEye(add(new THREE.PlaneGeometry(0.27, 0.118), displayMat, -0.34, 1.155, 0.41));
-    // roof lining reaching the windscreen header, with the rear-view mirror hanging from it
-    add(box(1.24, 0.03, 1.24, 0.012), mat.headliner, 0, 1.285, -0.35);
-    add(new THREE.CylinderGeometry(0.007, 0.007, 0.06, 8), mat.trim, 0, 1.245, 0.2);
-    const rv = add(box(0.24, 0.06, 0.02, 0.012), mat.trim, 0, 1.205, 0.2);
-    add(box(0.22, 0.045, 0.004, 0.01), mat.mirror, 0, 1.205, 0.188).rotation.y = Math.PI;
-    rv.rotation.x = 0.1;
+    faceEye(add(new THREE.PlaneGeometry(0.27, 0.118), displayMat, -0.34, 1.14, 0.41));
     for (let i = 0; i < mat.led.length; i++) {
-      const led = add(box(0.016, 0.01, 0.008, 0.003), mat.led[i].clone(), -0.34 + (i - 4.5) * 0.022, 1.205, 0.385);
+      const led = add(box(0.016, 0.01, 0.008, 0.003), mat.led[i].clone(), -0.34 + (i - 4.5) * 0.022, 1.2, 0.385);
       leds.push(led);
     }
     // light tinted glass from the inside, replacing the dark exterior panes
@@ -431,27 +427,8 @@ export function buildCockpit(ctx) {
     add(new THREE.CylinderGeometry(0.012, 0.014, 0.1, 10), mat.chrome, 0, consoleTop + 0.05, dashBack - consoleLen * 0.45);
     add(new THREE.SphereGeometry(0.028, 16, 12), mat.soft, 0, consoleTop + 0.105, dashBack - consoleLen * 0.45);
 
-    // A-pillars along the windshield edges, wrapped in headliner cloth
-    for (const s of [1, -1]) {
-      beam(
-        new THREE.Vector3(s * (M.halfBase - 0.035), M.wsY, M.wsZ - 0.01),
-        new THREE.Vector3(s * (M.halfTop - 0.035), M.roofY - 0.01, M.roofFrontZ - 0.03),
-        0.032, mat.headliner,
-      );
-    }
-    // headliner, windshield header, sun visors and the rear-view mirror
-    const linerLen = Math.max(0.6, M.roofFrontZ - M.rearZ);
-    add(box(M.halfTop * 2 - 0.02, 0.025, linerLen, 0.01), mat.headliner, 0, M.roofY - 0.01, M.roofFrontZ - linerLen / 2);
-    add(box(M.halfTop * 2 - 0.04, 0.045, 0.07, 0.02), mat.headliner, 0, M.roofY - 0.03, M.roofFrontZ - 0.03);
-    for (const s of [1, -1]) {
-      const visor = add(box(0.34, 0.014, 0.14, 0.006), mat.headliner, s * (M.halfTop * 0.48), M.roofY - 0.032, M.roofFrontZ - 0.12);
-      visor.rotation.x = 0.06;
-    }
-    add(new THREE.CylinderGeometry(0.007, 0.007, 0.05, 8), mat.trim, 0, M.roofY - 0.045, M.roofFrontZ - 0.07);
-    const rv = add(box(0.22, 0.06, 0.022, 0.014), mat.trim, 0, M.roofY - 0.085, M.roofFrontZ - 0.09);
-    rv.rotation.x = 0.12;
-    const rvGlass = add(box(0.2, 0.045, 0.004, 0.012), mat.mirror, 0, M.roofY - 0.085, M.roofFrontZ - 0.102);
-    rvGlass.rotation.x = 0.12;
+    // No roof lining, header, visors, pillars or mirror: the roof and dark glasshouse are
+    // hidden in cockpit view, so these old blockers are left out for a clear view.
 
     // door cards with an armrest, a handle and a speaker
     const doorLen = Math.max(0.6, M.wsZ - (M.eye.z - 0.45));

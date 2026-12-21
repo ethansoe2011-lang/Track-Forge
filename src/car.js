@@ -1205,6 +1205,9 @@ function buildRoadCar(ctx, B) {
 
   ctx.shell.push(body, cabin, roof);
   ctx.glassSet.add(cabin);
+  // Cockpit view hides the dark glasshouse shell and roof skin; the cockpit builder
+  // supplies light inner glass and trim instead, so the road is clear.
+  ctx.roadCockpit = { hide: [roof, cabin] };
   ctx.keys = keys;
   ctx.cabKeys = cabKeys;
   group.updateMatrixWorld(true);
@@ -1974,7 +1977,7 @@ function buildGT(ctx) {
   }
 
   // windshield header + wiper
-  beamBetween(group, new THREE.Vector3(-0.64, 1.27, 0.26), new THREE.Vector3(0.64, 1.27, 0.26), 0.035, carbon);
+  const gtHeader = beamBetween(group, new THREE.Vector3(-0.64, 1.27, 0.26), new THREE.Vector3(0.64, 1.27, 0.26), 0.035, carbon);
   const wiper = add(group, new RoundedBoxGeometry(0.62, 0.022, 0.03, 2, 0.008), carbon, -0.26, 0.972, 0.61, false);
   wiper.rotation.z = 0.09;
 
@@ -2192,7 +2195,7 @@ function buildGT(ctx) {
   ctx.steeringWheel = steeringWheel;
   // In cockpit view the solid body shell, roof slab and dark glass block the driver's
   // view, so they are swapped for the cabin trim, inner glass and headliner built in cockpit.js.
-  ctx.gtCockpit = { hide: [body, roof, roofSpine, wiper, ...gtRoofRails], glass: gtGlass };
+  ctx.gtCockpit = { hide: [body, roof, roofSpine, wiper, gtHeader, ...gtRoofRails, steeringWheel], glass: gtGlass };
 }
 
 /* ── Factory ─────────────────────────────────────────────── */
@@ -2684,10 +2687,10 @@ export function createCar(paintHex, options = {}) {
     setCockpit(on) {
       if (on && !cockpit) cockpit = buildCockpit(ctx);
       if (cockpit) cockpit.root.visible = !!on;
-      const gt = ctx.gtCockpit;
-      if (gt) {
-        for (const m of gt.hide) m.visible = !on;
-        for (const m of gt.glass) m.visible = !on;
+      for (const cfg of [ctx.gtCockpit, ctx.roadCockpit]) {
+        if (!cfg) continue;
+        for (const m of cfg.hide || []) m.visible = !on;
+        for (const m of cfg.glass || []) m.visible = !on;
       }
       return on && cockpit ? cockpit.eye : null;
     },
