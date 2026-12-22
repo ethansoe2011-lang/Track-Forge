@@ -1,8 +1,5 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createPost } from './post.js';
 import { NATURE, natureTextures } from './nature.js';
 
 export const SUN_DIR = new THREE.Vector3(0.5, 0.62, -0.42).normalize();
@@ -91,6 +88,8 @@ function skyMaterial() {
       void main() {
         vDir = normalize(position);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        // the farthest depth there is: only pixels nothing else covers get the cloud work
+        gl_Position.z = gl_Position.w * 0.999999;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -299,11 +298,10 @@ export function createStage() {
   const canvas = document.getElementById('scene');
   const renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    // the scene target has its own smoothing; a second one here only costs memory
+    antialias: false,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -322,7 +320,7 @@ export function createStage() {
   /* sky + reflection dome */
   const skyMat = skyMaterial();
   const sky = new THREE.Mesh(new THREE.SphereGeometry(4000, 48, 24), skyMat);
-  sky.renderOrder = -1;
+  sky.renderOrder = 10;
   sky.frustumCulled = false;
   scene.add(sky);
 
@@ -389,43 +387,85 @@ export function createStage() {
     envTarget = next;
   }
 
-  // multisampled target: smooth edges on cars, fences and foliage
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
-    window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 },
-  ));
-  composer.addPass(new RenderPass(scene, camera));
-  const bloom = new UnrealBloomPass(
-    new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.16,
-    0.5,
-    1.15,
-  );
-  composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  const post = createPost(renderer, scene, camera);
+  const { bloom } = post;
 
-  const resizeTargets = () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h, false);
-    composer.setSize(w, h);
-    bloom.setSize(w, h);
-  };
-  window.addEventListener('resize', resizeTargets);
-
+  // pixels: the most the scene may draw, so 4K and Retina screens do not slow the game down
   const QUALITY = {
-    low: { pixelRatio: 0.7, shadows: false, shadowSize: 512, bloom: false, clouds: true, samples: 0 },
-    medium: { pixelRatio: 1, shadows: true, shadowSize: 1024, bloom: false, clouds: true, samples: 2 },
-    high: { pixelRatio: 'max', shadows: true, shadowSize: 2048, bloom: true, clouds: true, samples: 4 },
+    low: { pixelRatio: 0.7, pixels: 0.9e6, shadows: false, shadowSize: 512, bloom: false, samples: 0 },
+    medium: { pixelRatio: 1, pixels: 2.1e6, shadows: true, shadowSize: 1024, bloom: false, samples: 2 },
+    high: { pixelRatio: 2, pixels: 3.7e6, shadows: true, shadowSize: 2048, bloom: true, samples: 4 },
   };
   let qualityKey = 'high';
   let envKey = 'sunny';
 
+  /* ── Drawing size: follows the window, the quality level and the measured frame rate ── */
+  const pace = { scale: 1, last: 0, sum: 0, n: 0, good: 0, wait: 0, before: 0 };
+
+  function resizeTargets() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const q = QUALITY[qualityKey];
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    const ratio = Math.min(window.devicePixelRatio || 1, q.pixelRatio, Math.sqrt(q.pixels / (w * h)));
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(w, h, false);
+    resizeScene();
+  }
+
+  function resizeScene() {
+    const q = QUALITY[qualityKey];
+    const ratio = renderer.getPixelRatio();
+    const k = ratio * pace.scale;
+    // dense screens hide edges by themselves, so two samples are enough there
+    const samples = ratio >= 1.6 ? Math.min(2, q.samples) : q.samples;
+    post.setSize(Math.max(2, Math.round(window.innerWidth * k)), Math.max(2, Math.round(window.innerHeight * k)), samples);
+  }
+  window.addEventListener('resize', resizeTargets);
+
+  function setScale(v) {
+    pace.scale = v;
+    pace.good = 0;
+    resizeScene();
+  }
+
+  /* Watch the frame rate and draw fewer pixels when it falls under about 50 a second.
+     The size grows back slowly once frames are on time again. */
+  function keepPace(now) {
+    const dt = now - pace.last;
+    pace.last = now;
+    if (dt <= 0 || dt > 180) return;
+    pace.sum += dt;
+    if (++pace.n < 40) return;
+    const avg = pace.sum / pace.n;
+    pace.sum = 0;
+    pace.n = 0;
+    if (pace.before) {
+      // no faster with fewer pixels: the pixels were not the problem, so give them back
+      const helped = avg < pace.before * 0.96;
+      pace.before = 0;
+      if (!helped && avg > 20) {
+        setScale(Math.min(1, pace.scale / 0.85));
+        pace.wait = 30;
+        return;
+      }
+    }
+    if (pace.wait > 0) pace.wait--;
+    if (avg > 20 && pace.scale > 0.56 && !pace.wait) {
+      pace.before = avg;
+      setScale(Math.max(0.55, pace.scale * 0.85));
+    } else if (avg < 17.4 && pace.scale < 1 && ++pace.good > 12) {
+      setScale(Math.min(1, pace.scale * 1.09));
+    } else if (avg >= 17.4) {
+      pace.good = 0;
+    }
+  }
+
   function applyWeatherVisibility() {
     const q = QUALITY[qualityKey];
     const e = ENVIRONMENTS[envKey];
-    skyMat.uniforms.uCover.value = q.clouds ? e.cloudCover : 0;
+    skyMat.uniforms.uCover.value = e.cloudCover;
     weather.rain.visible = e.rain > 0;
     weather.snow.visible = e.snow > 0;
     bloom.strength = e.bloom;
@@ -434,18 +474,10 @@ export function createStage() {
   function setQuality(name) {
     qualityKey = QUALITY[name] ? name : 'high';
     const q = QUALITY[qualityKey];
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const ratio = q.pixelRatio === 'max' ? dpr : Math.min(dpr, q.pixelRatio);
-    renderer.setPixelRatio(ratio);
-    composer.setPixelRatio(ratio);
+    pace.scale = 1;
+    pace.before = 0;
     resizeTargets();
     bloom.enabled = q.bloom;
-    for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
-      if (rt.samples !== q.samples) {
-        rt.samples = q.samples;
-        rt.dispose();
-      }
-    }
     sun.castShadow = q.shadows;
     if (sun.shadow.mapSize.x !== q.shadowSize) {
       sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
@@ -514,7 +546,7 @@ export function createStage() {
     renderer,
     scene,
     camera,
-    composer,
+    post,
     sun,
     bloom,
     setSunTarget,
@@ -523,6 +555,12 @@ export function createStage() {
     getEnvironment: () => envKey,
     getQuality: () => qualityKey,
     update,
-    render: () => composer.render(),
+    // timed: false for screens that skip frames on purpose
+    render(timed = true) {
+      if (timed) keepPace(performance.now());
+      else pace.last = 0;
+      post.render();
+    },
+    get drawScale() { return pace.scale; },
   };
 }

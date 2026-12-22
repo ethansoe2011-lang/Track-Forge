@@ -3,6 +3,9 @@ import {
   landMaterial, weather, buildTerrain, buildForest, buildWater, GrassField,
 } from './nature.js';
 
+// the land shader is the dearest one: draw it after the cars, trees and walls that hide parts of it
+const LAND_ORDER = 5;
+
 const UP = new THREE.Vector3(0, 1, 0);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -1049,7 +1052,7 @@ export class Track {
   buildBoosts() {
     if (!this.boosts.length) return;
     // glowing cyan chevrons; the texture scrolls in update() so the arrows run forward
-    const tex = canvasTex(128, 256, (g, w, h) => {
+    const tex = _maps.boost ||= canvasTex(128, 256, (g, w, h) => {
       g.fillStyle = '#062a33';
       g.fillRect(0, 0, w, h);
       g.fillStyle = 'rgba(70, 230, 255, 0.18)';
@@ -1489,6 +1492,7 @@ export class Track {
     this.terrain = buildTerrain(this, isMountain
       ? { base: -90, amp: 860, near: 150, far: 900, roll: 0, radius: 3000, floorCut: 0.17, material: this.groundMat }
       : { base: 0, amp: isDaytona ? 210 : 560, near: 130, far: 1150, roll: 9, radius: 3000, floorCut: isDaytona ? 0.2 : 0.2, material: this.groundMat });
+    this.terrain.mesh.renderOrder = LAND_ORDER;
     this.group.add(this.terrain.mesh);
 
     this.roadMat = new THREE.MeshStandardMaterial({
@@ -1582,11 +1586,13 @@ export class Track {
         this.verges[side] = { vergeOut, skirtOut };
         const verge = ribbon(samples, side * (hw + 4.25), vergeOut, -0.12, -0.07, this.length / 12);
         const vergeMesh = new THREE.Mesh(verge, grassSkirtMat);
+        vergeMesh.renderOrder = LAND_ORDER;
         vergeMesh.receiveShadow = true;
         this.group.add(vergeMesh);
 
         const geo = skirt(samples, vergeOut, skirtOut, -0.07, 0.02, this.length / 12);
         const mesh = new THREE.Mesh(geo, grassSkirtMat);
+        mesh.renderOrder = LAND_ORDER;
         mesh.receiveShadow = true;
         this.group.add(mesh);
       }
@@ -1684,7 +1690,7 @@ export class Track {
     beam.castShadow = true;
     startGroup.add(beam);
 
-    const bannerTex = canvasTex(1024, 128, (g, w, h) => {
+    const bannerTex = _maps.banner ||= canvasTex(1024, 128, (g, w, h) => {
       g.fillStyle = '#0c0f12';
       g.fillRect(0, 0, w, h);
       g.fillStyle = '#ff5a1f';
@@ -1986,7 +1992,7 @@ export class Track {
 
     // a few trackside marker boards with chevrons
     const boardMat = new THREE.MeshStandardMaterial({ color: 0xe8e8e6, roughness: 0.6 });
-    const chevronTex = canvasTex(256, 96, (g, w, h) => {
+    const chevronTex = _maps.chevron ||= canvasTex(256, 96, (g, w, h) => {
       g.fillStyle = '#ff5a1f';
       g.fillRect(0, 0, w, h);
       g.fillStyle = '#0d1013';
@@ -2185,7 +2191,7 @@ export class Track {
     }
 
     // roof sign
-    const signTex = canvasTex(1024, 96, (g, w, h) => {
+    const signTex = _maps.roofSign ||= canvasTex(1024, 96, (g, w, h) => {
       g.fillStyle = '#0c0f12';
       g.fillRect(0, 0, w, h);
       g.fillStyle = '#ff5a1f';
@@ -2590,7 +2596,7 @@ export class Track {
     const logoSpot = this.placeBuilding(0.32, inSide, 20, hw + 14, hw + 40);
     if (logoSpot) {
       const a = logoSpot.a;
-      const logoTex = canvasTex(1024, 512, (g, w, h) => {
+      const logoTex = _maps.fieldLogo ||= canvasTex(1024, 512, (g, w, h) => {
         g.clearRect(0, 0, w, h);
         // subtle mowed border + bright painted emblem
         g.fillStyle = 'rgba(255, 255, 255, 0.9)';
@@ -2752,6 +2758,7 @@ export class Track {
     this.slopeMat = landMaterial({ side: THREE.DoubleSide, snowLine: 165, rockiness: 0.02 });
     const slopeMesh = new THREE.Mesh(slopeGeo, this.slopeMat);
     slopeMesh.receiveShadow = true;
+    slopeMesh.renderOrder = LAND_ORDER;
     this.group.add(slopeMesh);
 
     // 4. Towering craggy granite cliff wall & mountain massif on insideSide
@@ -2832,6 +2839,7 @@ export class Track {
     this.cliffMat = landMaterial({ side: THREE.DoubleSide, snowLine: 165, rockiness: 0.1 });
     const cliffMesh = new THREE.Mesh(cliffGeo, this.cliffMat);
     cliffMesh.castShadow = true;
+    cliffMesh.renderOrder = LAND_ORDER;
     cliffMesh.receiveShadow = true;
     this.group.add(cliffMesh);
 

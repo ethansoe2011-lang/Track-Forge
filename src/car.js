@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildCockpit } from './cockpit.js';
 import { aerofoil, BODIES, buildRoadCar } from './bodies.js';
 import {
-  addWheels, beamBetween, hitSide, hitTop, levelSide, loft, makeMaterials, normKeys, numberTexture, plate, stick,
+  addWheels, beamBetween, joinParts, hitSide, hitTop, levelSide, loft, makeMaterials, normKeys, numberTexture, plate, stick,
 } from './carkit.js';
 
 /* ── Garage catalogue ────────────────────────────────────── */
@@ -810,6 +810,27 @@ export function createCar(paintHex, options = {}) {
     for (const sp of spots) sp.intensity = on ? (state.night ? 105 : 50) : 0;
   };
 
+  /* ── Fewer draw calls: join fixed parts, and drop what nobody sees from far away ── */
+  const keep = new Set([
+    ...ctx.shell, ...ctx.fpHide, ...ctx.livery, ...(ctx.roadCockpit?.hide || []), ...(ctx.mirrorPanes || []).map((p) => p.mesh),
+  ]);
+  for (const g of [damageGroup, debris, beams]) g.traverse((o) => keep.add(o));
+  for (const { obj } of detachables) keep.add(obj);
+  joinParts(group, keep);
+  // the shell, the tyres and parts that can break off make the whole shadow outline
+  const outline = new Set(ctx.shell);
+  for (const { obj } of detachables) obj.traverse((o) => outline.add(o));
+  const wheelDetail = [];
+  for (const w of wheels) {
+    w.pivot.traverse((o) => {
+      if (!o.isMesh) return;
+      outline.add(o);
+      if (o.material !== m.rubber && o.material !== m.rimMat) wheelDetail.push(o);
+    });
+  }
+  if (opts.body !== 'formula') group.traverse((o) => { if (o.isMesh && !outline.has(o)) o.castShadow = false; });
+  let near = true;
+
   /* ── In-car cockpit, built the first time the cockpit camera is used ── */
   let cockpit = null;
 
@@ -821,6 +842,12 @@ export function createCar(paintHex, options = {}) {
     eye: ctx.eye,
     spec: (CAR_BODIES.find((b) => b.id === opts.body) || CAR_BODIES[0]).spec,
     setBrake(on) { state.brake = on; },
+    // discs, bolts and tyre letters are smaller than a pixel on a car far down the road
+    setNear(on) {
+      if (on === near) return;
+      near = on;
+      for (const o of wheelDetail) o.visible = on;
+    },
     setDamage,
     setPaint(hex) { for (const p of paints) p.color.set(hex); },
     // from the hood camera the nose lamps (and the formula's helmet and halo) clutter the view
@@ -887,7 +914,12 @@ function smokeTexture() {
   return smokeTex;
 }
 
+// every car shares these two pictures
+let poolTex = null;
+let fadeTex = null;
+
 function beamPoolTexture() {
+  if (poolTex) return poolTex;
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 256;
@@ -911,11 +943,13 @@ function beamPoolTexture() {
   g.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  poolTex = tex;
   return tex;
 }
 
 /* Fades a beam cone out along its length (alpha maps read the green channel). */
 function beamFadeTexture() {
+  if (fadeTex) return fadeTex;
   const c = document.createElement('canvas');
   c.width = 4;
   c.height = 64;
@@ -926,5 +960,6 @@ function beamFadeTexture() {
   grad.addColorStop(1, '#000');
   g.fillStyle = grad;
   g.fillRect(0, 0, 4, 64);
-  return new THREE.CanvasTexture(c);
+  fadeTex = new THREE.CanvasTexture(c);
+  return fadeTex;
 }

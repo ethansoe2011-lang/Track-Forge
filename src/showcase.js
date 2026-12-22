@@ -133,7 +133,7 @@ export function createShowcase(stage, cover) {
     // the menu covers the left side: push the picture to the right of it
     const w = window.innerWidth;
     const h = window.innerHeight;
-    if (w > 820) cam.setViewOffset(w, h, -w * 0.17, 0, w, h);
+    if (w > h) cam.setViewOffset(w, h, -w * 0.17, 0, w, h);
     else cam.setViewOffset(w, h, 0, h * 0.18, w, h);
     cam.updateProjectionMatrix();
     track.update(dt, cam.position);

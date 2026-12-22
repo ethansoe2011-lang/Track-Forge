@@ -385,6 +385,8 @@ function mirrorView(ctx, mirror) {
   const cam = new THREE.PerspectiveCamera(22, 4, 0.3, 1600);
   const live = new THREE.MeshBasicMaterial({ map: target.texture, color: 0xd6dadd });
   const still = mirror.faces.map((f) => f.material);
+  // the car goes: free the picture too (a face holds one of these two materials)
+  for (const mat of [live, ...still]) mat.addEventListener('dispose', () => target.dispose());
   const at = V3(0, 0, 0);
   let count = 0;
   let on = false;
@@ -406,10 +408,13 @@ function mirrorView(ctx, mirror) {
       const auto = renderer.shadowMap.autoUpdate;
       renderer.shadowMap.autoUpdate = false;
       group.visible = false;
+      const grass = scene.getObjectByName('grass');
+      if (grass) grass.visible = false;
       renderer.setRenderTarget(target);
       renderer.clear();
       renderer.render(scene, cam);
       renderer.setRenderTarget(null);
+      if (grass) grass.visible = true;
       group.visible = true;
       renderer.shadowMap.autoUpdate = auto;
     },
@@ -453,6 +458,7 @@ export function buildCockpit(ctx) {
 
   const cluster = clusterDisplay();
   const displayMat = new THREE.MeshBasicMaterial({ map: cluster.tex });
+  displayMat.addEventListener('dispose', () => cluster.tex.dispose());
   const leds = [];
   let wheel = null;
   let eye;

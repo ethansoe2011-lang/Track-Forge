@@ -250,7 +250,10 @@ const PAUSE_NOTES = {
   off: 'Esc does nothing during a race.',
 };
 
-let quality = 'high';
+// a phone starts on Medium; the player can still choose High
+const coarse = window.matchMedia('(pointer: coarse)');
+const DEFAULT_QUALITY = coarse.matches ? 'medium' : 'high';
+let quality = DEFAULT_QUALITY;
 let environment = 'sunny';
 let scenery = 'normal';
 let aiEnabled = true;
@@ -258,7 +261,7 @@ let difficulty = 'normal';
 let collisionDamage = true;
 let escPause = true;
 try {
-  quality = localStorage.getItem('apex-quality') || 'high';
+  quality = localStorage.getItem('apex-quality') || DEFAULT_QUALITY;
   environment = localStorage.getItem('apex-environment') || 'sunny';
   scenery = localStorage.getItem('apex-scenery') || 'normal';
   aiEnabled = localStorage.getItem('apex-ai') !== 'off';
@@ -267,7 +270,7 @@ try {
   escPause = localStorage.getItem('apex-esc-pause') !== 'off';
 } catch { /* noop */ }
 if (!DIFFICULTY[difficulty]) difficulty = 'normal';
-if (!QUALITY_NOTES[quality]) quality = 'high';
+if (!QUALITY_NOTES[quality]) quality = DEFAULT_QUALITY;
 if (!ENV_NOTES[environment]) environment = 'sunny';
 if (!SCENERY_NOTES[scenery]) scenery = 'normal';
 
@@ -438,6 +441,10 @@ function guardTrackEdit() {
 
 /* ── Canvas sizing ───────────────────────────────────────── */
 
+let gaugeLit = -1;
+let mapLayerKey = '';
+let mapClock = 0;
+
 function fitCanvas(canvas, ctx, w, h) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   canvas.width = Math.round(w * dpr);
@@ -451,6 +458,10 @@ function resize() {
   fitCanvas(board, boardCtx, W, H);
   fitCanvas(minimap, mapCtx, 260, 260);
   fitCanvas(gauge, gaugeCtx, REV_W, REV_H);
+  // a new canvas size clears the picture
+  gaugeLit = -1;
+  mapLayerKey = '';
+  mapClock = 0;
 }
 
 /* ── Board drawing ───────────────────────────────────────── */
@@ -910,7 +921,19 @@ const TOOL_TIPS = {
   boost: 'Click on the track to lay a boost pad',
 };
 
+/* On a small screen the tool panel covers the map, so it opens from a button and
+   closes again when a tool is chosen. */
+const smallScreen = window.matchMedia('(max-width: 720px), (max-height: 500px)');
+const btnTools = $('btnTools');
+let toolsOpen = false;
+btnTools.addEventListener('click', () => {
+  toolsOpen = !toolsOpen;
+  updateToolbar();
+});
+smallScreen.addEventListener('change', () => updateToolbar());
+
 function setTool(name) {
+  toolsOpen = false;
   tool = ['jump', 'hill', 'boost'].includes(name) && previewPx ? name : 'draw';
   toolbarEl.querySelectorAll('.tool').forEach((b) => b.classList.toggle('is-active', b.dataset.tool === tool));
   hillSizeSeg.classList.toggle('is-dim', tool !== 'hill');
@@ -923,7 +946,10 @@ function plural(n, word) {
 }
 
 function updateToolbar() {
-  toolbarEl.classList.toggle('is-open', !!previewPx && !drawing);
+  const ready = !!previewPx && !drawing;
+  toolbarEl.classList.toggle('is-open', ready && (toolsOpen || !smallScreen.matches));
+  btnTools.hidden = !ready;
+  btnTools.textContent = toolsOpen ? 'Close setup' : 'Track setup';
   if (!previewPx && tool !== 'draw') setTool('draw');
   const parts = [];
   if (jumpsU.length) parts.push(plural(jumpsU.length, 'jump'));
@@ -1328,11 +1354,17 @@ function buildMinimap() {
   });
 }
 
-function drawMinimap() {
-  const m = race.map;
-  if (!m) return;
-  const g = mapCtx;
-  g.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
+const mapLayer = document.createElement('canvas');
+const mapLayerCtx = mapLayer.getContext('2d');
+
+/* The circuit itself: drawn again only when a sector changes colour. */
+function drawMapLayer(m) {
+  const key = `${race.sector}|${race.curColors.join()}`;
+  if (key === mapLayerKey && mapLayer.of === m) return;
+  mapLayerKey = key;
+  mapLayer.of = m;
+  fitCanvas(mapLayer, mapLayerCtx, MAP_SIZE, MAP_SIZE);
+  const g = mapLayerCtx;
 
   g.lineJoin = 'round';
   g.lineCap = 'round';
@@ -1363,8 +1395,21 @@ function drawMinimap() {
   const first = race.track.samples[0];
   const sx = (first.p.x - m.minX) * m.scale + m.ox;
   const sy = (first.p.z - m.minZ) * m.scale + m.oy;
-  g.fillStyle = '#ff5a1f';
-  g.fillRect(sx - 3, sy - 3, 6, 6);
+  g.fillStyle = '#ffffff';
+  g.fillRect(sx - 4, sy - 4, 8, 8);
+}
+
+function drawMinimap() {
+  const m = race.map;
+  if (!m) return;
+  // 30 times a second is enough for dots this small
+  const now = performance.now();
+  if (now - mapClock < 30) return;
+  mapClock = now;
+  drawMapLayer(m);
+  const g = mapCtx;
+  g.clearRect(0, 0, MAP_SIZE, MAP_SIZE);
+  g.drawImage(mapLayer, 0, 0, MAP_SIZE, MAP_SIZE);
 
   const phys = race.phys;
   if (!phys) return;
@@ -1422,6 +1467,8 @@ function drawGauge(rpm) {
   const g = gaugeCtx;
   const n = 40;
   const lit = Math.round(clamp(rpm, 0, 1) * n);
+  if (lit === gaugeLit) return;
+  gaugeLit = lit;
   g.clearRect(0, 0, REV_W, REV_H);
   for (let i = 0; i < n; i++) {
     const hot = i >= n * 0.84;
@@ -1472,7 +1519,7 @@ function setupWorld() {
   car.setDamage(0);
   pitStatusEl.hidden = true;
   // co-op parties use a small grid so drivers never start on top of each other
-  applyPartyGrid(phys);
+  const gridS = applyPartyGrid(phys);
   car.group.position.copy(phys.pos);
 
   // rivals get a random mix of garage bodies
@@ -1488,7 +1535,7 @@ function setupWorld() {
   race.car = car;
   race.phys = phys;
   race.rivals = rivals;
-  race.progress = 0;
+  race.progress = gridS;
   race.distance = 0;
   race.lastS = phys.info.s;
   race.lap = 1;
@@ -1678,25 +1725,30 @@ function finishLap() {
   audio.crowdCheer(0.5);
 }
 
-/* Party grid: the owner takes slot 0, guests line up beside and behind. */
+/* Party grid: the owner takes slot 0, guests line up beside and behind.
+   Returns how far from the start line this driver starts. */
 function applyPartyGrid(phys) {
   const partyInfo = party.getPartyInfo();
   if (!partyInfo) {
     phys.reset();
-    return;
+    return 0;
   }
   const slot = Math.max(0, partyInfo.members.findIndex((m) => m.id === partyInfo.selfId));
   const grid = [[-1.9, 0], [1.9, 0], [-1.9, -6], [1.9, -6], [-3.3, 0], [3.3, 0]];
   const [gridLat, gridS] = grid[slot % grid.length];
   phys.reset(gridS, gridLat);
+  return gridS;
 }
 
 /* Where this driver stands against AI rivals and the other party drivers. */
 function raceStandings() {
   const others = [];
+  const members = party.getPartyInfo()?.members || [];
+  const slotOf = (id) => members.findIndex((m) => m.id === id);
+  const mySlot = slotOf(party.getPartyInfo()?.selfId);
   if (race.rivals) for (const r of race.rivals.rivals) others.push({ progress: r.total, finished: false, total: 0 });
-  for (const rc of remoteCars.values()) {
-    if (rc.target) others.push({ progress: rc.progress || 0, finished: !!rc.finished, total: rc.finishTotal || 0 });
+  for (const [id, rc] of remoteCars) {
+    if (rc.target) others.push({ slot: slotOf(id), progress: rc.progress || 0, finished: !!rc.finished, total: rc.finishTotal || 0 });
   }
   const done = race.mode === 'done';
   let place = 1;
@@ -1704,7 +1756,10 @@ function raceStandings() {
     // two finished drivers have driven the same distance: the smaller race time is ahead
     if (done && o.finished) {
       if (o.total > 0 && o.total < race.total) place += 1;
-    } else if (o.finished || o.progress > race.progress) {
+    } else if (o.finished || o.progress > race.progress + 0.01) {
+      place += 1;
+    } else if (o.slot >= 0 && o.slot < mySlot && Math.abs(o.progress - race.progress) <= 0.01) {
+      // side by side on the grid: the party order decides
       place += 1;
     }
   }
@@ -1804,6 +1859,53 @@ window.addEventListener('keydown', (e) => {
 
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
+
+/* ── Touch controls ──────────────────────────────────────── */
+
+/* The screen buttons press the same key codes as the keyboard. */
+const touchEl = $('touch');
+const setTouch = (on) => document.body.classList.toggle('is-touch', on);
+setTouch(coarse.matches);
+coarse.addEventListener('change', () => setTouch(coarse.matches));
+window.addEventListener('touchstart', () => setTouch(true), { once: true, passive: true });
+
+function holdKey(el, code, on) {
+  el.classList.toggle('is-down', on);
+  if (on) keys.add(code);
+  else keys.delete(code);
+}
+
+touchEl.querySelectorAll('[data-key]').forEach((el) => {
+  const up = () => holdKey(el, el.dataset.key, false);
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    holdKey(el, el.dataset.key, true);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(type, up);
+});
+
+// one pad for left and right, so the thumb can slide between them
+const steerPad = $('steerPad');
+const [padLeft, padRight] = steerPad.children;
+const steerTo = (x) => {
+  const r = steerPad.getBoundingClientRect();
+  const left = x != null && x < r.left + r.width / 2;
+  holdKey(padLeft, 'KeyA', left);
+  holdKey(padRight, 'KeyD', x != null && !left);
+};
+steerPad.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  steerPad.setPointerCapture(e.pointerId);
+  steerTo(e.clientX);
+});
+steerPad.addEventListener('pointermove', (e) => {
+  if (steerPad.hasPointerCapture(e.pointerId)) steerTo(e.clientX);
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) steerPad.addEventListener(type, () => steerTo(null));
+touchEl.addEventListener('contextmenu', (e) => e.preventDefault());
+$('btnTouchPause').addEventListener('click', () => handleEscape());
+$('btnTouchCamera').addEventListener('click', () => toggleCamera());
 window.addEventListener('pointerdown', () => audio.unlock(), true);
 window.addEventListener('touchstart', () => audio.unlock(), { capture: true, passive: true });
 
@@ -1881,12 +1983,12 @@ function restartRace(fromParty = false) {
   partyPanel.hidden = true;
   menuEl.hidden = true;
   homeMenuEl.hidden = false;
-  applyPartyGrid(race.phys);
+  const gridS = applyPartyGrid(race.phys);
   race.car.setDamage(0);
   pitStatusEl.hidden = true;
   race.car.group.position.copy(race.phys.pos);
   race.distance = 0;
-  race.progress = 0;
+  race.progress = gridS;
   for (const rc of remoteCars.values()) {
     rc.progress = 0;
     rc.finished = false;
@@ -2020,7 +2122,7 @@ function refreshBoardState() {
   lockTrackControls();
   btnDrive.disabled = guest || !worldPts;
   if (guest) setTip('Party race: the host picks the track and race settings');
-  else if (raceSource) setTip(`Community track: “${raceSource.name}” . Press Drive to race it.`);
+  else if (raceSource) setTip(`Community track: “${raceSource.name}”. Press Drive to race it.`);
   else setTip(worldPts ? 'Circuit ready. Press Drive.' : 'Drag a loop on the map, or press Random track');
 }
 
@@ -2484,7 +2586,7 @@ function raceCommunityTrack(track) {
   openBoard();
   loadLayoutToBoard(track.layout);
   raceSource = { id: track.id, name: track.name };
-  setTip(`Community track: “${track.name}” . Press Drive to race it.`);
+  setTip(`Community track: “${track.name}”. Press Drive to race it.`);
   startRace(false);
   showToast(track.name, true, 1400);
 }
@@ -2909,16 +3011,23 @@ function placeCar(dt, input) {
   car.setBrake(input.brake === 1 || input.handbrake);
 }
 
+/* Write to the page only when the text is new, so the browser has no layout work on other frames. */
+function setText(el, text) {
+  if (el.shownText === text && el.textContent === text) return;
+  el.shownText = text;
+  el.textContent = text;
+}
+
 function updateHud() {
   const phys = race.phys;
   const kmh = phys.speed * 3.6;
   const reversed = phys.forwardSpeed < -0.5;
-  speedEl.textContent = String(Math.round(kmh));
+  setText(speedEl, String(Math.round(kmh)));
 
   let gear = 'N';
   if (reversed) gear = 'R';
   else if (kmh > 2) gear = String(Math.min(6, 1 + Math.floor(kmh / 62)));
-  gearEl.textContent = gear;
+  setText(gearEl, gear);
 
   const band = 62;
   const gearIndex = Math.min(5, Math.max(0, Math.floor(kmh / band)));
@@ -2939,17 +3048,17 @@ function updateHud() {
   }
 
   offTrackEl.classList.toggle('show', phys.offTrack && race.mode === 'race');
-  damagePctEl.textContent = `${Math.round((collisionDamage ? phys.damage : 0) * 100)}%`;
+  setText(damagePctEl, `${Math.round((collisionDamage ? phys.damage : 0) * 100)}%`);
   updateDamageReport(phys);
 
   if (race.rivals) {
     const { place, field } = raceStandings();
-    posEl.textContent = field > 1
+    setText(posEl, field > 1
       ? `${place} / ${field}`
-      : (party.inParty() ? 'Party' : '—');
+      : (party.inParty() ? 'Party' : '—'));
   }
 
-  lapTimeEl.textContent = fmt(race.lapClock);
+  setText(lapTimeEl, fmt(race.lapClock));
 }
 
 /* ── Race sound ──────────────────────────────────────────── */
@@ -3189,11 +3298,20 @@ function update(dt) {
   }
 
   stage.update(dt);
+  setCarDetail();
   if (race.car) race.car.renderMirrors(stage.renderer, stage.scene, { low: 0, medium: 3, high: 2 }[quality] ?? 0);
   stage.render();
 }
 
+/* Cars far down the road drop the small wheel parts. */
+function setCarDetail() {
+  const eye = stage.camera.position;
+  if (race.rivals) for (const rv of race.rivals.rivals) rv.car.setNear(rv.car.group.position.distanceToSquared(eye) < 2000);
+  for (const rc of remoteCars.values()) rc.car.setNear(rc.car.group.position.distanceToSquared(eye) < 2000);
+}
+
 let prev = performance.now();
+let idleFrames = 0;
 function frame(now) {
   const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
   prev = now;
@@ -3201,10 +3319,12 @@ function frame(now) {
   if (race.mode === 'menu') {
     drawBoard(now);
   } else if (race.mode === 'home' || race.mode === 'paused') {
-    if ((race.track || showcase.shown) && !garage.isOpen) {
+    // the picture behind the pause menu stands still: a few frames a second keep it correct
+    const skip = race.mode === 'paused' && idleFrames++ % 6 !== 0;
+    if ((race.track || showcase.shown) && !garage.isOpen && !skip) {
       showcase.update(dt);
       stage.update(dt);
-      stage.render();
+      stage.render(race.mode === 'home');
     }
   } else {
     update(dt);

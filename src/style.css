@@ -324,6 +324,9 @@ kbd:last-of-type { margin-right: 5px; }
 .toolbar.is-locked .env-grid button,
 .toolbar.is-locked .tool-clear { opacity: 0.45; cursor: default; pointer-events: none; }
 
+/* opens the tool panel on small screens only */
+.tools-btn { display: none; position: absolute; left: 150px; top: 5px; z-index: 6; padding: 8px 14px; font-size: 14px; }
+
 /* ── HUD ─────────────────────────────────────────────────── */
 
 #hud {
@@ -742,12 +745,15 @@ input::placeholder { color: #7b8288; }
 @media (max-width: 900px) {
   .detail-top { flex-direction: column; }
   .detail-thumb { width: 100%; }
+  .community-bar { flex-direction: column; }
+}
+
+@media (max-width: 900px) and (min-height: 501px) {
   .garage-panel { top: auto; left: 0; width: auto; height: 46vh; padding: 16px 20px; }
   .garage-panel .body-list { margin: 0 -20px; }
-  .garage-head { top: 18px; }
+  .garage-head { top: 72px; left: 20px; right: 20px; }
   .garage-stats, .garage-hint { display: none; }
-  .garage-actions { left: auto; right: 18px; top: 18px; bottom: auto; }
-  .community-bar { flex-direction: column; }
+  .garage-actions { left: 20px; right: 20px; top: 14px; bottom: auto; justify-content: space-between; }
 }
 
 @media (max-width: 720px) {
@@ -757,9 +763,11 @@ input::placeholder { color: #7b8288; }
   .home-top { padding-top: 20px; }
   .brand { width: 100%; height: 52px; }
   .board-tip { left: 12px; right: 12px; top: 60px; max-width: none; transform: none; text-align: center; font-size: 14px; }
-  .toolbar { top: 52px; width: 224px; z-index: 5; }
+  .toolbar { top: 52px; bottom: 154px; width: 100%; z-index: 5; }
+  .tools-btn { left: auto; right: 12px; top: 7px; }
   .paints { justify-content: center; }
-  .menu-actions { flex-wrap: wrap; }
+  .menu-actions { display: grid; grid-template-columns: repeat(3, 1fr); }
+  #btnDrive { grid-column: span 2; }
   .laps { top: 12px; left: 12px; width: 168px; }
   .big { padding: 5px 9px; }
   .big b { font-size: 24px; }
@@ -774,4 +782,122 @@ input::placeholder { color: #7b8288; }
   .party-hud { top: auto; bottom: 12px; left: 12px; transform: none; }
   .party-card, .card { padding: 22px 20px; }
   .recent-runs li { grid-template-columns: 1fr auto; }
+}
+
+/* a phone held sideways: wide, but very low */
+@media (max-height: 500px) {
+  .home-top { padding-top: 14px; }
+  .home-top .logo { font-size: 26px; }
+  .home-main { padding-top: 6px; padding-bottom: 12px; }
+  .home-title { margin-bottom: 6px; font-size: 15px; }
+  .is-paused .home-title { font-size: 24px; }
+  .home-btn { padding: 2px 16px 4px; font-size: clamp(22px, 7.4vh, 30px); }
+  .home-car { bottom: 14px; }
+  .home-car b { font-size: 24px; }
+  #home > .key-strip, .controls { display: none; }
+  .settings { max-height: 100%; overflow-y: auto; flex-shrink: 1; gap: 12px; padding: 14px; }
+  .settings > * { flex-shrink: 0; }
+
+  .brand { width: 264px; height: 46px; }
+  .brand .logo { font-size: 23px; }
+  .board-tip { left: calc(50% + 132px); right: auto; top: 6px; max-width: calc(100vw - 290px); transform: translateX(-50%); font-size: 14px; }
+  .toolbar { top: 46px; bottom: 54px; width: 264px; z-index: 5; }
+  .tools-btn { left: auto; right: calc(100% - 256px); top: 5px; }
+  .menu-bar { flex-direction: row; align-items: center; gap: 12px; min-height: 54px; padding: 8px 12px; }
+  .paints .label { display: none; }
+  .swatch { width: 26px; height: 26px; }
+  .menu-actions { display: flex; }
+  .menu-actions .btn { flex: none; padding: 9px 11px; font-size: 14px; }
+
+  .party-card, .card { padding-top: 16px; padding-bottom: 16px; }
+  .party-head { margin-bottom: 12px; }
+  .party-head h2 { font-size: 32px; }
+  .auth-tabs { margin-bottom: 12px; }
+  .auth-form { gap: 9px; }
+  .card { justify-content: flex-start; }
+  .card h2 { font-size: 46px; }
+  .total, #resLaps { margin-bottom: 12px; }
+  #resLaps li { padding: 6px 0; }
+
+  .garage-panel { width: 290px; padding: 14px 18px; }
+  .garage-panel .body-list { margin: 0 -18px; }
+  .garage-head { top: 12px; }
+  .garage-head h2 { font-size: 36px; }
+  .garage-stats, .garage-hint { display: none; }
+  .garage-actions { bottom: 14px; }
+
+  .laps { top: 10px; left: 10px; width: 176px; }
+  .big { padding: 4px 9px; }
+  .big b { font-size: 24px; }
+  .stat, .lights-btn { padding: 3px 9px; }
+  .sector { padding: 2px 6px 3px; }
+  .sector b { font-size: 12px; }
+  #minimap { top: 4px; right: 6px; width: 120px; height: 120px; }
+  .speedo { right: 18px; bottom: 14px; width: 190px; }
+  .speedo canvas { width: 190px; }
+  .readout span { font-size: 56px; }
+  .toast { font-size: 60px; }
+  .party-hud, .look-back { top: 8px; }
+}
+
+@media (max-width: 720px), (max-height: 500px) {
+  .tools-btn { display: block; }
+}
+
+/* ── Touch driving ───────────────────────────────────────── */
+
+.touch { display: none; }
+.is-touch .touch { display: block; }
+.is-touch .key-strip, .is-touch .stat-last, .is-touch .stat-cam { display: none; }
+
+.touch { position: absolute; inset: 0; }
+.touch > * { position: absolute; display: flex; gap: 6px; pointer-events: auto; touch-action: none; }
+.pad {
+  display: grid;
+  place-items: center;
+  background: rgba(19, 21, 23, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+.pad.is-down { background: #fff; color: #111; }
+.pad svg { width: 30px; height: 30px; fill: currentColor; }
+.steer-pad { left: 12px; bottom: 16px; }
+.steer-pad .pad { width: 76px; height: 96px; pointer-events: none; }
+.pedals { right: 12px; bottom: 16px; align-items: flex-end; }
+.pad-brake { width: 68px; height: 76px; }
+.pad-go { width: 76px; height: 96px; }
+.pad-drift { position: absolute; right: 0; bottom: 102px; width: 76px; height: 50px; }
+.touch-top { top: 130px; right: 12px; }
+.touch-top button {
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 2px;
+  background: rgba(19, 21, 23, 0.8);
+  font-size: 13px;
+  font-weight: 600;
+}
+.touch-top button:active { background: #fff; color: #111; }
+
+.is-touch .speedo { left: 12px; right: auto; bottom: 124px; width: 160px; }
+.is-touch .speedo canvas { width: 160px; height: 8px; }
+.is-touch .readout span { font-size: 48px; }
+.is-touch .readout i { font-size: 14px; }
+.is-touch .gear { width: 34px; height: 40px; }
+.is-touch .gear b { font-size: 32px; }
+.is-touch .damage-report, .is-touch #hud.is-cockpit .damage-report { right: 12px; bottom: 182px; max-width: 220px; padding: 5px 9px; font-size: 12px; white-space: pre-line; }
+.is-touch .off-track { bottom: 232px; }
+.is-touch .pit-status { bottom: 276px; }
+.is-touch .party-hud { top: 178px; bottom: auto; left: auto; right: 12px; transform: none; padding: 4px 9px; font-size: 13px; }
+
+@media (max-height: 500px) {
+  .touch-top { top: 10px; right: 132px; }
+  .is-touch .speedo { left: 50%; bottom: 14px; transform: translateX(-50%); }
+  .is-touch .damage-report, .is-touch #hud.is-cockpit .damage-report { bottom: 174px; }
+  .is-touch .off-track { bottom: 96px; }
+  .is-touch .pit-status { bottom: 134px; }
+  .is-touch .party-hud { top: 52px; right: 132px; }
 }

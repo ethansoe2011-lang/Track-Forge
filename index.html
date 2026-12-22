@@ -141,6 +141,8 @@
 
     <div id="boardTip" class="board-tip">Drag a loop on the map</div>
 
+    <button type="button" id="btnTools" class="btn tools-btn" hidden>Track setup</button>
+
     <aside id="toolbar" class="toolbar" aria-label="Track tools">
       <p id="lockHint" class="hint lock-hint" hidden>Only the party owner can change the track and race settings.</p>
       <p class="eyebrow">Tools</p>
@@ -238,14 +240,14 @@
       </div>
       <div class="stat stat-main"><span>Time</span><b id="lapTime">0:00.000</b></div>
       <div class="stat"><span>Best</span><b id="bestTime">--:--.---</b></div>
-      <div class="stat"><span>Last</span><b id="lastTime">--:--.---</b></div>
+      <div class="stat stat-last"><span>Last</span><b id="lastTime">--:--.---</b></div>
       <div class="sectors" id="sectors">
         <div class="sector"><span>S1</span><b>--.---</b></div>
         <div class="sector"><span>S2</span><b>--.---</b></div>
         <div class="sector"><span>S3</span><b>--.---</b></div>
       </div>
       <div class="stat"><span>Damage</span><b id="damagePct">0%</b></div>
-      <div class="stat"><span>Camera</span><b id="camMode">Chase</b></div>
+      <div class="stat stat-cam"><span>Camera</span><b id="camMode">Chase</b></div>
       <button id="btnLights" type="button" class="lights-btn" aria-pressed="false">Headlights <b>Off</b></button>
     </div>
     <div id="sectorFlash" class="sector-flash"></div>
@@ -266,6 +268,21 @@
     <div id="offTrack" class="off-track">Off track</div>
     <div id="pitStatus" class="pit-status" hidden></div>
     <div id="damageReport" class="damage-report" hidden></div>
+    <div id="touch" class="touch">
+      <div class="touch-top">
+        <button type="button" id="btnTouchPause">Pause</button>
+        <button type="button" id="btnTouchCamera">Camera</button>
+      </div>
+      <div id="steerPad" class="steer-pad">
+        <div class="pad" aria-label="Steer left"><svg viewBox="0 0 24 24"><path d="M16 4 L7 12 L16 20 Z" /></svg></div>
+        <div class="pad" aria-label="Steer right"><svg viewBox="0 0 24 24"><path d="M8 4 L17 12 L8 20 Z" /></svg></div>
+      </div>
+      <div class="pedals">
+        <div class="pad pad-drift" data-key="Space">Drift</div>
+        <div class="pad pad-brake" data-key="KeyS">Brake</div>
+        <div class="pad pad-go" data-key="KeyW">Drive</div>
+      </div>
+    </div>
     <div class="controls key-strip">
       <span><kbd>W</kbd><kbd>S</kbd>Drive and brake</span>
       <span><kbd>A</kbd><kbd>D</kbd>Steer</span>

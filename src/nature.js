@@ -708,22 +708,29 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
           grass = mix( grass, vec3( 0.17, 0.125, 0.078 ) * ( 0.6 + n2.b ), soil );
 
           // rock, laid on from three sides so cliffs do not smear
+          float slope = 1.0 - N.y;
+          float edge = slope + ( n2.r - 0.5 ) * 0.3 + ${rockiness.toFixed(2)};
+          vec4 rk = vec4( 0.2, 0.2, 0.2, 0.5 );
+          vec4 rf = rk;
+          // the six rock samples are only taken where rock or high snow can show
+          vec3 dX = dFdx( vLW );
+          vec3 dY = dFdy( vLW );
+          if ( edge > 0.07 || vLW.y > uSnowLine - 130.0 ${grassAmt < 1 ? '|| true' : ''} ) {
           vec3 w = pow( abs( N ), vec3( 4.0 ) );
           w /= w.x + w.y + w.z;
           float rs = 0.075;
-          vec4 rx = texture2D( tRock, vLW.zy * rs );
-          vec4 ry = texture2D( tRock, vLW.xz * rs );
-          vec4 rz = texture2D( tRock, vLW.xy * rs );
-          vec4 rk = rx * w.x + ry * w.y + rz * w.z;
-          vec4 rfx = texture2D( tRock, vLW.zy * 0.013 );
-          vec4 rfz = texture2D( tRock, vLW.xy * 0.013 );
-          vec4 rfy = texture2D( tRock, vLW.xz * 0.013 );
-          vec4 rf = rfx * w.x + rfy * w.y + rfz * w.z;
+          rk = textureGrad( tRock, vLW.zy * rs, dX.zy * rs, dY.zy * rs ) * w.x
+            + textureGrad( tRock, vLW.xz * rs, dX.xz * rs, dY.xz * rs ) * w.y
+            + textureGrad( tRock, vLW.xy * rs, dX.xy * rs, dY.xy * rs ) * w.z;
+          float rl2 = 0.013;
+          rf = textureGrad( tRock, vLW.zy * rl2, dX.zy * rl2, dY.zy * rl2 ) * w.x
+            + textureGrad( tRock, vLW.xz * rl2, dX.xz * rl2, dY.xz * rl2 ) * w.y
+            + textureGrad( tRock, vLW.xy * rl2, dX.xy * rl2, dY.xy * rl2 ) * w.z;
+          }
           vec3 rock = mix( rk.rgb, rf.rgb, clamp( 0.35 + dist * 0.0018, 0.35, 0.85 ) );
           rock *= mix( vec3( 0.92, 0.95, 1.0 ), vec3( 1.1, 1.02, 0.9 ), n1.b ) * ( 0.8 + n1.g * 0.45 );
 
-          float slope = 1.0 - N.y;
-          float rockM = smoothstep( 0.2, 0.42, slope + ( n2.r - 0.5 ) * 0.3 + ( rf.a - 0.5 ) * 0.25 + ${rockiness.toFixed(2)} );
+          float rockM = smoothstep( 0.2, 0.42, edge + ( rf.a - 0.5 ) * 0.25 );
           ${grassAmt < 1 ? `rockM = max( rockM, ${(1 - grassAmt).toFixed(2)} );` : ''}
           ${forest > 0 ? `
           // distant woodland: dark mottled canopy on the lower slopes
@@ -1012,7 +1019,7 @@ function farGeometry(kind) {
 const _d = new THREE.Object3D();
 const _c = new THREE.Color();
 
-function plant(geo, mat, spots, { cast = false, receive = false, tint = null } = {}) {
+function plant(geo, mat, spots, { cast = false, receive = false, tint = null, cull = false } = {}) {
   const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, spots.length));
   mesh.count = spots.length;
   spots.forEach((s, i) => {
@@ -1027,9 +1034,21 @@ function plant(geo, mat, spots, { cast = false, receive = false, tint = null } =
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   mesh.castShadow = cast;
   mesh.receiveShadow = receive;
-  // trees stand all round the circuit, so the group is always partly in view
-  mesh.frustumCulled = false;
+  // far trees stand all round the circuit, so that group is always partly in view
+  mesh.frustumCulled = cull;
   return mesh;
+}
+
+/* Plants split into square plots, so plots behind the camera or outside the shadow
+   area cost nothing. */
+function plots(list, size = 110) {
+  const cells = new Map();
+  for (const s of list) {
+    const key = `${Math.floor(s.x / size)}|${Math.floor(s.z / size)}`;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(s);
+  }
+  return [...cells.values()];
 }
 
 /* near: [{x,y,z,scale,kind:'fir'|'oak'}], far: same fields; shrubs: [{x,y,z,scale}] */
@@ -1049,9 +1068,13 @@ export function buildForest({ near = [], far = [], shrubs = [] }) {
   if (firs.length) {
     const g = firGeometry();
     const leafMat = foliageMaterial(t.fir, { sway: 0.006, alphaTest: 0.38, through: 0.35 });
-    group.add(plant(g.trunk, bark, firs, { cast: true, receive: true }));
-    group.add(plant(g.leaves, leafMat, firs, { cast: true, receive: true, tint }));
-    group.add(plant(firCore(), foliageMaterial(t.conifer, { sway: 0.006, alphaTest: 0.4, through: 0.2, size: [256, 512] }), firs, { tint: (c) => c.setRGB(0.72, 0.74, 0.7) }));
+    const core = firCore();
+    const coreMat = foliageMaterial(t.conifer, { sway: 0.006, alphaTest: 0.4, through: 0.2, size: [256, 512] });
+    for (const plot of plots(firs)) {
+      group.add(plant(g.trunk, bark, plot, { receive: true, cull: true }));
+      group.add(plant(g.leaves, leafMat, plot, { cast: true, receive: true, tint, cull: true }));
+      group.add(plant(core, coreMat, plot, { tint: (c) => c.setRGB(0.72, 0.74, 0.7), cull: true }));
+    }
   }
   if (oaks.length) {
     // two different trees, so a row never looks copied
@@ -1060,8 +1083,10 @@ export function buildForest({ near = [], far = [], shrubs = [] }) {
     for (const part of [oaks.slice(0, half), oaks.slice(half)]) {
       if (!part.length) continue;
       const g = oakGeometry();
-      group.add(plant(g.trunk, bark, part, { cast: true, receive: true }));
-      group.add(plant(g.leaves, leafMat, part, { cast: true, receive: true, tint }));
+      for (const plot of plots(part)) {
+        group.add(plant(g.trunk, bark, plot, { cast: true, receive: true, cull: true }));
+        group.add(plant(g.leaves, leafMat, plot, { cast: true, receive: true, tint, cull: true }));
+      }
     }
   }
   if (far.length) {
@@ -1074,7 +1099,8 @@ export function buildForest({ near = [], far = [], shrubs = [] }) {
   }
   if (shrubs.length) {
     const mat = foliageMaterial(t.leaf, { sway: 0.02, alphaTest: 0.4, through: 0.6 });
-    group.add(plant(shrubGeometry(), mat, shrubs.map(spin), { cast: true, receive: true, tint }));
+    const geo = shrubGeometry();
+    for (const plot of plots(shrubs.map(spin), 160)) group.add(plant(geo, mat, plot, { cast: true, receive: true, tint, cull: true }));
   }
   return group;
 }

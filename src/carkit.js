@@ -13,7 +13,11 @@ const RIM_COLORS = {
   bronze: { color: 0x7d5230, metalness: 0.95, roughness: 0.3 },
 };
 
+const numbers = new Map();
+
 export function numberTexture(number = '38', roundel = false) {
+  const key = `${number}|${roundel}`;
+  if (numbers.has(key)) return numbers.get(key);
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
@@ -36,6 +40,7 @@ export function numberTexture(number = '38', roundel = false) {
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  numbers.set(key, tex);
   return tex;
 }
 
@@ -518,6 +523,45 @@ function wheelGeos(r, w, rim) {
 }
 
 /* specs: [{ x, z, r, w, front }]; radius r and tyre width w in metres */
+const MAPS = ['map', 'normalMap', 'bumpMap', 'roughnessMap', 'metalnessMap', 'alphaMap', 'emissiveMap', 'aoMap'];
+
+/* Join the many small fixed parts of a finished car into one mesh for each material and
+   moving group. A car then needs a third of the draw calls and looks the same.
+   keep: meshes that other code still moves, hides or bends. */
+export function joinParts(root, keep) {
+  const groups = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh || keep.has(o) || o.children.length || o.material.transparent || !o.visible) return;
+    const at = o.geometry.attributes;
+    if (Object.keys(at).some((k) => !['position', 'normal', 'uv'].includes(k))) return;
+    o.updateMatrix();
+    if (o.matrix.determinant() < 0) return;
+    const uv = MAPS.some((k) => o.material[k]);
+    if (uv && !at.uv) return;
+    const key = `${o.parent.id}|${o.material.id}|${o.castShadow}|${o.receiveShadow}|${o.renderOrder}`;
+    if (!groups.has(key)) groups.set(key, { uv, list: [] });
+    groups.get(key).list.push(o);
+  });
+  for (const { uv, list } of groups.values()) {
+    if (list.length < 2) continue;
+    const bare = list.some((o) => !o.geometry.index);
+    const geos = list.map((o) => {
+      const g = bare && o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      if (!uv) g.deleteAttribute('uv');
+      return g.applyMatrix4(o.matrix);
+    });
+    const geo = mergeGeometries(geos, false);
+    if (!geo) continue;
+    const [first] = list;
+    const mesh = new THREE.Mesh(geo, first.material);
+    mesh.castShadow = first.castShadow;
+    mesh.receiveShadow = first.receiveShadow;
+    mesh.renderOrder = first.renderOrder;
+    first.parent.add(mesh);
+    for (const o of list) o.removeFromParent();
+  }
+}
+
 export function addWheels(ctx, specs, rim = {}) {
   const { group, m } = ctx;
   const wheels = [];

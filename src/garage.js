@@ -316,7 +316,10 @@ export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw =
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       // keep the car clear of the side panel on wide screens: aim to the right of it
-      const wide = w > 900;
+      const wide = w > 900 || h <= 500;
+      // a narrow picture needs a wider lens to show the whole car
+      const widen = wide ? 1 : Math.max(1, 1.15 / camera.aspect);
+      camera.fov = 2 * THREE.MathUtils.radToDeg(Math.atan(Math.tan(THREE.MathUtils.degToRad(32 / 2)) * widen));
       camera.position.set(6.6, 1.75, 6.3);
       camera.lookAt(0, 0.62, 0);
       if (wide) camera.setViewOffset(w, h, (336 - w * 0.06) / 2, -h * 0.05, w, h);
