@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import {
+  landMaterial, weather, buildTerrain, buildForest, buildWater, GrassField,
+} from './nature.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -59,20 +62,8 @@ function fbm3(x, y, z, octaves = 3) {
   return sum / norm;
 }
 
-function ridge2(x, z, octaves = 4) {
-  let sum = 0;
-  let amp = 0.5;
-  let freq = 1;
-  let norm = 0;
-  for (let i = 0; i < octaves; i++) {
-    const n = 1 - Math.abs(smooth3(x * freq, 0.37 * freq, z * freq) * 2 - 1);
-    sum += amp * n * n;
-    norm += amp;
-    amp *= 0.5;
-    freq *= 2.11;
-  }
-  return sum / norm;
-}
+/* Smooth 0..1 noise used to gather trees into groves. */
+const natureNoise = (x, z) => smooth3(x + 300, 0.5, z + 300) * 0.65 + smooth3(x * 2.3 + 70, 0.5, z * 2.3 + 70) * 0.35;
 
 /* ── Procedural textures (shared) ────────────────────────── */
 
@@ -90,116 +81,122 @@ function canvasTex(w, h, draw, color = true) {
   return t;
 }
 
+/* A road surface: stone chips in bitumen, soft rubbered lines, seams, repairs and worn paint.
+   paint: 'edge' for circuit edge lines, 'mountain' adds the double yellow centre line. */
+function roadTex({ base = 74, tint = [1, 1, 1.01], wet = false, snow = false, paint = 'edge', cracks = 5 }) {
+  return canvasTex(1024, 1024, (g, w, h) => {
+    const col = (v, a = 1) => `rgba(${v * tint[0] | 0},${v * tint[1] | 0},${v * tint[2] | 0},${a})`;
+    // ellipse drawn with wrap along the road, so the tile has no visible joint
+    const blot = (x, y, rx, ry, rgb, a) => {
+      for (const oy of [-h, 0, h]) {
+        g.save();
+        g.translate(x, y + oy);
+        g.scale(rx, ry);
+        const grad = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+        grad.addColorStop(0, `rgba(${rgb},${a})`);
+        grad.addColorStop(0.55, `rgba(${rgb},${a * 0.6})`);
+        grad.addColorStop(1, `rgba(${rgb},0)`);
+        g.fillStyle = grad;
+        g.fillRect(-1, -1, 2, 2);
+        g.restore();
+      }
+    };
+    g.fillStyle = col(base);
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 60; i++) blot(Math.random() * w, Math.random() * h, 60 + Math.random() * 150, 90 + Math.random() * 260, Math.random() < 0.55 ? '12,12,13' : '190,188,182', 0.05 + Math.random() * 0.07);
+    // rubber laid down where cars run; softest at its edges
+    for (const [x, wd, a] of [[0.27, 0.075, 0.34], [0.38, 0.06, 0.24], [0.62, 0.06, 0.24], [0.73, 0.075, 0.34]]) {
+      const rubber = snow ? '52,56,62' : '14,14,15';
+      const grad = g.createLinearGradient(w * (x - wd), 0, w * (x + wd), 0);
+      grad.addColorStop(0, `rgba(${rubber},0)`);
+      grad.addColorStop(0.5, `rgba(${rubber},${snow ? a * 1.3 : a})`);
+      grad.addColorStop(1, `rgba(${rubber},0)`);
+      g.fillStyle = grad;
+      g.fillRect(w * (x - wd), 0, w * wd * 2, h);
+    }
+    // stone chips
+    for (let i = 0; i < 90000; i++) {
+      const v = base + (Math.random() - 0.42) * (wet ? 44 : 78);
+      g.fillStyle = col(v, 0.28 + Math.random() * 0.4);
+      const z = Math.random() < 0.9 ? 1.4 : 2.6;
+      g.fillRect(Math.random() * w, Math.random() * h, z, z);
+    }
+    // paving seams between the lanes laid by the machine
+    g.fillStyle = col(base * 0.5, 0.5);
+    for (const x of [0.335, 0.667]) g.fillRect(w * x, 0, 2.5, h);
+    // sealed cracks
+    g.lineCap = 'round';
+    for (let i = 0; i < cracks; i++) {
+      let x = w * (0.1 + Math.random() * 0.8);
+      let y = h * (0.15 + Math.random() * 0.5);
+      g.strokeStyle = 'rgba(16,16,17,0.62)';
+      g.lineWidth = 2 + Math.random() * 2.5;
+      g.beginPath();
+      g.moveTo(x, y);
+      for (let k = 0; k < 9; k++) {
+        x += (Math.random() - 0.5) * 34;
+        y += 8 + Math.random() * 20;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+    if (snow) {
+      for (let i = 0; i < 90; i++) {
+        const side = Math.random() < 0.6 ? (Math.random() < 0.5 ? Math.random() * 0.16 : 1 - Math.random() * 0.16) : 0.44 + Math.random() * 0.12;
+        blot(w * side, Math.random() * h, 26 + Math.random() * 70, 70 + Math.random() * 190, '224,231,239', 0.3 + Math.random() * 0.5);
+      }
+    }
+    // paint, scuffed by tyres
+    const line = (x, wd, c) => {
+      g.fillStyle = c;
+      g.fillRect(w * x, 0, w * wd, h);
+      for (let i = 0; i < 900; i++) {
+        g.fillStyle = col(base + (Math.random() - 0.5) * 20, 0.5);
+        g.fillRect(w * (x + Math.random() * wd), Math.random() * h, 1.5, 1.5 + Math.random() * 3);
+      }
+    };
+    const white = snow ? 'rgba(220,224,228,0.5)' : 'rgba(222,221,214,0.93)';
+    line(0.026, 0.013, white);
+    line(0.961, 0.013, white);
+    if (paint === 'mountain') {
+      const yel = snow ? 'rgba(190,150,60,0.6)' : 'rgba(206,154,44,0.95)';
+      line(0.482, 0.0095, yel);
+      line(0.508, 0.0095, yel);
+    }
+  });
+}
+
+/* Loose stone: rounded pebbles with a lit side and a shaded side. */
+function gravelTex(tones, base) {
+  return canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = base;
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 9000; i++) {
+      const [r, gg, b] = tones[(Math.random() * tones.length) | 0];
+      const v = 0.62 + Math.random() * 0.5;
+      const x = Math.random() * w;
+      const y = Math.random() * h;
+      const z = 1.6 + Math.random() * Math.random() * 6;
+      const a = Math.random() * 3;
+      g.fillStyle = 'rgba(20,17,13,0.45)';
+      g.beginPath();
+      g.ellipse(x + 1, y + 1.4, z, z * 0.75, a, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = `rgb(${r * v | 0},${gg * v | 0},${b * v | 0})`;
+      g.beginPath();
+      g.ellipse(x, y, z, z * 0.75, a, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+}
+
 function makeMaps() {
   if (_maps) return _maps;
 
-  const asphalt = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#474b51';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 40; i++) {
-      g.fillStyle = `rgba(${20 + Math.random() * 60},${20 + Math.random() * 60},${25 + Math.random() * 60},${0.04 + Math.random() * 0.05})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 20 + Math.random() * 90, 12 + Math.random() * 60, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 14000; i++) {
-      const v = 40 + Math.random() * 80;
-      g.fillStyle = `rgba(${v},${v},${v + 4},${0.1 + Math.random() * 0.3})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-    // tyre rubber near the edges
-    g.fillStyle = 'rgba(18,18,20,0.16)';
-    g.fillRect(w * 0.2, 0, w * 0.1, h);
-    g.fillRect(w * 0.7, 0, w * 0.1, h);
-    // painted edge lines
-    g.fillStyle = 'rgba(238,238,234,0.92)';
-    g.fillRect(w * 0.028, 0, w * 0.018, h);
-    g.fillRect(w * 0.954, 0, w * 0.018, h);
-  });
-
-  const grass = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#3c582b';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 60; i++) {
-      g.fillStyle = `rgba(${40 + Math.random() * 50},${75 + Math.random() * 55},${30 + Math.random() * 30},${0.08 + Math.random() * 0.16})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 30 + Math.random() * 100, 20 + Math.random() * 70, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 12000; i++) {
-      const v = Math.random();
-      g.fillStyle = `rgba(${30 + v * 40},${70 + v * 70},${28 + v * 30},${0.2 + Math.random() * 0.4})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-  });
-
-  const gravel = canvasTex(256, 256, (g, w, h) => {
-    g.fillStyle = '#8d7c66';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 2600; i++) {
-      const v = 90 + Math.random() * 90;
-      g.fillStyle = `rgba(${v},${v * 0.9},${v * 0.75},${0.4 + Math.random() * 0.5})`;
-      g.beginPath();
-      g.arc(Math.random() * w, Math.random() * h, 0.6 + Math.random() * 1.9, 0, Math.PI * 2);
-      g.fill();
-    }
-  });
-
-  const wetAsphalt = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#2f353d';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 46; i++) {
-      g.fillStyle = `rgba(${8 + Math.random() * 26},${12 + Math.random() * 28},${18 + Math.random() * 34},${0.08 + Math.random() * 0.12})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 24 + Math.random() * 90, 14 + Math.random() * 55, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 9000; i++) {
-      const v = 50 + Math.random() * 70;
-      g.fillStyle = `rgba(${v},${v + 3},${v + 8},${0.08 + Math.random() * 0.22})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-    // long wet reflections and tyre lines
-    for (let i = 0; i < 22; i++) {
-      g.fillStyle = `rgba(190,210,230,${0.025 + Math.random() * 0.045})`;
-      g.fillRect(Math.random() * w, 0, 2 + Math.random() * 10, h);
-    }
-    g.fillStyle = 'rgba(10,12,16,0.28)';
-    g.fillRect(w * 0.2, 0, w * 0.1, h);
-    g.fillRect(w * 0.7, 0, w * 0.1, h);
-    g.fillStyle = 'rgba(238,238,234,0.85)';
-    g.fillRect(w * 0.028, 0, w * 0.018, h);
-    g.fillRect(w * 0.954, 0, w * 0.018, h);
-  });
-
-  const snowRoad = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#8e99a8';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 50; i++) {
-      g.fillStyle = `rgba(${200 + Math.random() * 40},${208 + Math.random() * 38},${218 + Math.random() * 34},${0.06 + Math.random() * 0.14})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 18 + Math.random() * 80, 8 + Math.random() * 34, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 9000; i++) {
-      const v = 120 + Math.random() * 100;
-      g.fillStyle = `rgba(${v},${v + 6},${v + 14},${0.12 + Math.random() * 0.3})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2.4, 1 + Math.random() * 2.4);
-    }
-    // dark cleared tyre lanes and white slush at the edges
-    g.fillStyle = 'rgba(60,66,76,0.3)';
-    g.fillRect(w * 0.2, 0, w * 0.1, h);
-    g.fillRect(w * 0.7, 0, w * 0.1, h);
-    g.fillStyle = 'rgba(240,246,252,0.6)';
-    g.fillRect(0, 0, w * 0.027, h);
-    g.fillRect(w * 0.973, 0, w * 0.027, h);
-    for (let i = 0; i < 40; i++) {
-      g.fillStyle = `rgba(236,243,250,${0.1 + Math.random() * 0.25})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 10 + Math.random() * 26, 4 + Math.random() * 12, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-  });
+  const asphalt = roadTex({ base: 76 });
+  const wetAsphalt = roadTex({ base: 44, wet: true, tint: [0.98, 1, 1.05] });
+  const snowRoad = roadTex({ base: 104, snow: true, tint: [0.97, 1, 1.05] });
+  const gravel = gravelTex([[158, 142, 116], [140, 128, 108], [176, 162, 138], [122, 112, 98]], '#6f6350');
 
   const snow = canvasTex(512, 512, (g, w, h) => {
     g.fillStyle = '#dfe7f0';
@@ -336,7 +333,7 @@ function makeMaps() {
     }
   });
 
-  _maps = { asphalt, grass, gravel, barrier, crowd, checker, wetAsphalt, snowRoad, snow, ramp, hazard };
+  _maps = { asphalt, gravel, barrier, crowd, checker, wetAsphalt, snowRoad, snow, ramp, hazard };
 
   // Daytona textures
   _maps.daytonaCrowd = canvasTex(512, 512, (g, w, h) => {
@@ -441,20 +438,6 @@ function makeMaps() {
     }
   });
 
-  _maps.daytonaTurf = canvasTex(512, 512, (g, w, h) => {
-    const bands = 8;
-    const bw = w / bands;
-    for (let i = 0; i < bands; i++) {
-      g.fillStyle = i % 2 ? '#2f7225' : '#3a822d';
-      g.fillRect(i * bw, 0, bw, h);
-    }
-    for (let i = 0; i < 10000; i++) {
-      const v = Math.random();
-      g.fillStyle = `rgba(${30 + v * 35},${85 + v * 75},${25 + v * 25},${0.16 + Math.random() * 0.25})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1.5, 1.5);
-    }
-  });
-
   _maps.daytonaApron = canvasTex(256, 256, (g, w, h) => {
     g.fillStyle = '#53585e';
     g.fillRect(0, 0, w, h);
@@ -474,107 +457,8 @@ function makeMaps() {
   });
 
   // Mountain textures
-  _maps.mountainRoad = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#4c5056';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 45; i++) {
-      g.fillStyle = `rgba(${35 + Math.random() * 45},${37 + Math.random() * 45},${40 + Math.random() * 45},${0.06 + Math.random() * 0.08})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 20 + Math.random() * 80, 12 + Math.random() * 55, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 14000; i++) {
-      const v = 45 + Math.random() * 85;
-      g.fillStyle = `rgba(${v},${v},${v + 2},${0.12 + Math.random() * 0.28})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-    // subtle tar-patch cracks
-    g.strokeStyle = 'rgba(22,24,27,0.38)';
-    g.lineWidth = 2;
-    for (let i = 0; i < 8; i++) {
-      g.beginPath();
-      let x = Math.random() * w;
-      let y = Math.random() * h;
-      g.moveTo(x, y);
-      for (let k = 0; k < 5; k++) {
-        x += (Math.random() - 0.5) * 45;
-        y += (Math.random() - 0.5) * 45;
-        g.lineTo(x, y);
-      }
-      g.stroke();
-    }
-    // double yellow center line & crisp outer white lines
-    g.fillStyle = '#e5a823';
-    g.fillRect(w * 0.476, 0, w * 0.017, h);
-    g.fillRect(w * 0.507, 0, w * 0.017, h);
-    g.fillStyle = 'rgba(235,235,230,0.85)';
-    g.fillRect(w * 0.025, 0, w * 0.015, h);
-    g.fillRect(w * 0.96, 0, w * 0.015, h);
-  });
-
-  _maps.wetMountainRoad = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#31363d';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 45; i++) {
-      g.fillStyle = `rgba(${10 + Math.random() * 24},${14 + Math.random() * 26},${18 + Math.random() * 32},${0.08 + Math.random() * 0.14})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 24 + Math.random() * 85, 14 + Math.random() * 55, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 9000; i++) {
-      const v = 50 + Math.random() * 70;
-      g.fillStyle = `rgba(${v},${v + 3},${v + 8},${0.08 + Math.random() * 0.22})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-    g.fillStyle = '#e2a320';
-    g.fillRect(w * 0.476, 0, w * 0.017, h);
-    g.fillRect(w * 0.507, 0, w * 0.017, h);
-    g.fillStyle = 'rgba(235,235,230,0.82)';
-    g.fillRect(w * 0.025, 0, w * 0.015, h);
-    g.fillRect(w * 0.96, 0, w * 0.015, h);
-  });
-
-  _maps.mountainRock = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#828588';
-    g.fillRect(0, 0, w, h);
-    // stratified granite slabs & warm ochre mineral streaks
-    const strata = ['#74797e', '#98948b', '#ad977b', '#5d6268', '#8a8d8f', '#b8a286'];
-    for (let i = 0; i < 190; i++) {
-      g.fillStyle = strata[(Math.random() * strata.length) | 0];
-      g.globalAlpha = 0.28 + Math.random() * 0.42;
-      g.beginPath();
-      const x = Math.random() * w;
-      const y = Math.random() * h;
-      const rw = 20 + Math.random() * 95;
-      const rh = 10 + Math.random() * 44;
-      g.ellipse(x, y, rw, rh, -0.15 + (Math.random() - 0.5) * 0.45, 0, Math.PI * 2);
-      g.fill();
-    }
-    g.globalAlpha = 1;
-    // sharp vertical rock fractures and sunlit edges
-    for (let i = 0; i < 130; i++) {
-      g.strokeStyle = Math.random() < 0.65
-        ? `rgba(24, 26, 30, ${0.28 + Math.random() * 0.45})`
-        : `rgba(222, 215, 204, ${0.2 + Math.random() * 0.28})`;
-      g.lineWidth = 1.2 + Math.random() * 3.0;
-      g.beginPath();
-      let x = Math.random() * w;
-      let y = Math.random() * h;
-      g.moveTo(x, y);
-      for (let k = 0; k < 5; k++) {
-        x += (Math.random() - 0.5) * 24;
-        y += 14 + Math.random() * 34;
-        g.lineTo(x, y);
-      }
-      g.stroke();
-    }
-    // fine granite speckle
-    for (let i = 0; i < 14000; i++) {
-      const v = 50 + Math.random() * 175;
-      g.fillStyle = `rgba(${v},${v * 0.98},${v * 0.94},${0.09 + Math.random() * 0.22})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-  });
+  _maps.mountainRoad = roadTex({ base: 80, tint: [1.01, 1, 0.98], paint: 'mountain', cracks: 9 });
+  _maps.wetMountainRoad = roadTex({ base: 46, wet: true, tint: [0.98, 1, 1.05], paint: 'mountain', cracks: 9 });
 
   _maps.stoneWall = canvasTex(512, 256, (g, w, h) => {
     g.fillStyle = '#383633';
@@ -606,58 +490,11 @@ function makeMaps() {
     }
   });
 
-  _maps.valleyFloor = canvasTex(512, 512, (g, w, h) => {
-    g.fillStyle = '#314c2a';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 80; i++) {
-      g.fillStyle = Math.random() < 0.65
-        ? `rgba(${34 + Math.random() * 36},${68 + Math.random() * 52},${30 + Math.random() * 26},${0.14 + Math.random() * 0.22})`
-        : `rgba(${104 + Math.random() * 45},${98 + Math.random() * 40},${84 + Math.random() * 30},${0.08 + Math.random() * 0.14})`;
-      g.beginPath();
-      g.ellipse(Math.random() * w, Math.random() * h, 26 + Math.random() * 95, 16 + Math.random() * 70, Math.random() * 3, 0, Math.PI * 2);
-      g.fill();
-    }
-    for (let i = 0; i < 11000; i++) {
-      const v = Math.random();
-      g.fillStyle = `rgba(${28 + v * 34},${58 + v * 62},${26 + v * 28},${0.18 + Math.random() * 0.35})`;
-      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2);
-    }
-  });
+  _maps.mountainShoulder = gravelTex([[134, 130, 122], [118, 115, 109], [150, 146, 138], [104, 100, 94]], '#5d5a54');
 
-  _maps.mountainShoulder = canvasTex(256, 256, (g, w, h) => {
-    g.fillStyle = '#7b7870';
-    g.fillRect(0, 0, w, h);
-    for (let i = 0; i < 3400; i++) {
-      const v = 70 + Math.random() * 105;
-      g.fillStyle = `rgba(${v},${v * 0.96},${v * 0.9},${0.35 + Math.random() * 0.45})`;
-      g.beginPath();
-      g.arc(Math.random() * w, Math.random() * h, 0.7 + Math.random() * 2.1, 0, Math.PI * 2);
-      g.fill();
-    }
-  });
-
-  // cloned versions for different tiling needs
-  _maps.groundGrass = grass.clone();
-  _maps.groundGrass.needsUpdate = true;
-  _maps.groundGrass.repeat.set(150, 150);
-  _maps.groundGrass.wrapS = _maps.groundGrass.wrapT = THREE.RepeatWrapping;
-
-  _maps.groundSnow = snow.clone();
-  _maps.groundSnow.needsUpdate = true;
-  _maps.groundSnow.repeat.set(160, 160);
-  _maps.groundSnow.wrapS = _maps.groundSnow.wrapT = THREE.RepeatWrapping;
-
-  _maps.groundDaytona = _maps.daytonaTurf.clone();
-  _maps.groundDaytona.needsUpdate = true;
-  _maps.groundDaytona.repeat.set(140, 140);
-  _maps.groundDaytona.wrapS = _maps.groundDaytona.wrapT = THREE.RepeatWrapping;
-
-  _maps.groundValley = _maps.valleyFloor.clone();
-  _maps.groundValley.needsUpdate = true;
-  _maps.groundValley.repeat.set(140, 140);
-  _maps.groundValley.wrapS = _maps.groundValley.wrapT = THREE.RepeatWrapping;
-
-  _maps.crowd.repeat.set(6, 3);
+  _maps.standCrowd = _maps.daytonaCrowd.clone();
+  _maps.standCrowd.repeat.set(3, 0.14);
+  _maps.standCrowd.offset.set(0, 0.06);
 
   return _maps;
 }
@@ -1174,8 +1011,9 @@ export class Track {
   vcurvAt(index) { return this.vcurv[index] || 0; }
 
   /* Scroll the boost pad arrows. */
-  update(dt) {
+  update(dt, cam = null) {
     if (this.boostMap) this.boostMap.offset.y -= dt * 1.6;
+    if (this.grass && cam) this.grass.update(cam);
   }
 
   /* Height and slope a jump ramp adds to the road at distance s and lateral offset lat. */
@@ -1643,21 +1481,23 @@ export class Track {
     const isDaytona = this.scenery === 'daytona';
     const isMountain = this.scenery === 'mountain';
 
-    const groundMap = isMountain ? maps.groundValley : isDaytona ? maps.groundDaytona : maps.groundGrass;
-    const groundRadius = isMountain ? 2600 : 1500;
-    this.groundMat = new THREE.MeshStandardMaterial({ map: groundMap, roughness: 1, metalness: 0 });
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(groundRadius, 72), this.groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = isMountain ? -85 : 0;
-    ground.receiveShadow = true;
-    this.group.add(ground);
+    // the land: level around the circuit, rising to mountains farther out
+    this.groundMat = landMaterial({
+      snowLine: isMountain ? 165 : isDaytona ? 900 : 205,
+      forest: isDaytona ? 0.9 : 1,
+    });
+    this.terrain = buildTerrain(this, isMountain
+      ? { base: -90, amp: 860, near: 150, far: 900, roll: 0, radius: 3000, floorCut: 0.17, material: this.groundMat }
+      : { base: 0, amp: isDaytona ? 210 : 560, near: 130, far: 1150, roll: 9, radius: 3000, floorCut: isDaytona ? 0.2 : 0.2, material: this.groundMat });
+    this.group.add(this.terrain.mesh);
 
     this.roadMat = new THREE.MeshStandardMaterial({
       map: isMountain ? maps.mountainRoad : maps.asphalt,
-      roughness: 0.58,
-      metalness: 0.16,
-      envMapIntensity: 1.0,
+      roughness: 0.86,
+      metalness: 0,
+      envMapIntensity: 0.8,
     });
+    weather(this.roadMat, 0.2);
     const road = new THREE.Mesh(ribbon(samples, -hw, hw, 0.03, 0.03, this.length / 16), this.roadMat);
     road.receiveShadow = true;
     this.group.add(road);
@@ -1690,6 +1530,7 @@ export class Track {
       metalness: isDaytona ? 0.08 : 0,
       envMapIntensity: isDaytona ? 0.7 : 0.4,
     });
+    weather(this.gravelMat, 0.3);
     for (const side of [1, -1]) {
       // in Daytona mode, flip the inside/outside apron UVs so the blue infield stripe sits on the grass side
       const geo = ribbon(
@@ -1719,12 +1560,8 @@ export class Track {
 
     const room = this.room;
     if (!isMountain) {
-      this.grassSkirtMat = new THREE.MeshStandardMaterial({
-        map: isDaytona ? maps.daytonaTurf : maps.grass,
-        roughness: 1,
-        metalness: 0,
-        side: THREE.DoubleSide,
-      });
+      this.grassSkirtMat = landMaterial({ side: THREE.DoubleSide, mow: isDaytona ? 7 : 0 });
+      this.verges = {};
       const grassSkirtMat = this.grassSkirtMat;
       for (const side of [1, -1]) {
         if (isDaytona && side === this.outsideSide) continue;
@@ -1742,6 +1579,7 @@ export class Track {
           vergeOut[i] = side * out;
           skirtOut[i] = side * Math.max(Math.abs(vergeOut[i]) + 2, Math.min(hw + 34, half));
         }
+        this.verges[side] = { vergeOut, skirtOut };
         const verge = ribbon(samples, side * (hw + 4.25), vergeOut, -0.12, -0.07, this.length / 12);
         const vergeMesh = new THREE.Mesh(verge, grassSkirtMat);
         vergeMesh.receiveShadow = true;
@@ -2103,34 +1941,6 @@ export class Track {
   addNormalScenery(samples, hw, sampleLen) {
     const maps = makeMaps();
 
-    // distant hills
-    const mountainMat = new THREE.MeshStandardMaterial({
-      color: 0x6f8272,
-      roughness: 1,
-      metalness: 0,
-      flatShading: true,
-    });
-    const mountainMatDark = new THREE.MeshStandardMaterial({
-      color: 0x5b6d6a,
-      roughness: 1,
-      metalness: 0,
-      flatShading: true,
-    });
-    this.mountainMats = [mountainMat, mountainMatDark];
-    for (let i = 0; i < 16; i++) {
-      const angle = (i / 16) * Math.PI * 2 + Math.random() * 0.2;
-      const dist = 780 + Math.random() * 330;
-      const height = 70 + Math.random() * 120;
-      const radius = height * (0.8 + Math.random() * 0.5);
-      const hill = new THREE.Mesh(
-        new THREE.ConeGeometry(radius, height, 7, 1),
-        i % 2 ? mountainMat : mountainMatDark,
-      );
-      hill.position.set(Math.cos(angle) * dist, height / 2 - 14, Math.sin(angle) * dist);
-      hill.rotation.y = Math.random() * Math.PI;
-      this.group.add(hill);
-    }
-
     // trees
     const distToTrack = (x, z) => {
       let best = Infinity;
@@ -2151,73 +1961,25 @@ export class Track {
     const standSpot = this.placeBuilding(0.02, -this.pitSide, 22.5, hw + 14.5, hw + 28.5);
     const inKeepOut = (x, z) => this.inFootprint(x, z, 4);
 
-    const spots = [];
+    const near = [];
+    const far = [];
+    const grove = natureNoise;
     let guard = 0;
-    while (spots.length < 380 && guard++ < 9000) {
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 60 + Math.pow(Math.random(), 0.7) * 560;
-      const x = Math.cos(angle) * dist;
-      const z = Math.sin(angle) * dist;
-      if (distToTrack(x, z) < hw + 28) continue;
-      if (distToTrack(x, z) > 80 && Math.random() < 0.22) continue;
-      if (inKeepOut(x, z)) continue;
-      spots.push({ x, z, scale: 0.75 + Math.random() * 1.35, rot: Math.random() * Math.PI * 2 });
+    // detailed trees in loose groves near the circuit
+    while (near.length < 250 && guard++ < 14000) {
+      const i = Math.floor(Math.random() * this.count);
+      const a = samples[i];
+      const side = Math.random() < 0.5 ? 1 : -1;
+      const lat = hw + 24 + Math.pow(Math.random(), 1.4) * 105;
+      const x = a.p.x + a.r.x * lat * side;
+      const z = a.p.z + a.r.z * lat * side;
+      if (grove(x * 0.017, z * 0.017) < 0.47 && Math.random() < 0.88) continue;
+      if (distToTrack(x, z) < hw + 22 || inKeepOut(x, z)) continue;
+      if (near.some((t) => Math.hypot(t.x - x, t.z - z) < 4.2)) continue;
+      const kind = grove(x * 0.009 + 40, z * 0.009 + 40) > 0.47 ? 'oak' : 'fir';
+      near.push({ x, y: this.groundAt(x, z), z, kind, scale: (kind === 'oak' ? 0.8 : 0.85) + Math.random() * 0.75 });
     }
-
-    const trunkGeo = new THREE.CylinderGeometry(0.16, 0.32, 2.6, 6);
-    trunkGeo.translate(0, 1.3, 0);
-    const lowerGeo = new THREE.ConeGeometry(2.0, 4.8, 7);
-    lowerGeo.translate(0, 4.0, 0);
-    const upperGeo = new THREE.ConeGeometry(1.4, 3.6, 7);
-    upperGeo.translate(0, 6.4, 0);
-
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 1 });
-    const leafMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.95,
-      flatShading: true,
-    });
-    this.trunkMat = trunkMat;
-    this.leafMat = leafMat;
-
-    const trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
-    const lowerMesh = new THREE.InstancedMesh(lowerGeo, leafMat, spots.length);
-    const upperMesh = new THREE.InstancedMesh(upperGeo, leafMat, spots.length);
-    trunkMesh.castShadow = true;
-    lowerMesh.castShadow = true;
-    upperMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-    const lowerColors = [];
-    const upperColors = [];
-    spots.forEach((spot, i) => {
-      dummy.position.set(spot.x, 0, spot.z);
-      dummy.rotation.set(0, spot.rot, 0);
-      dummy.scale.setScalar(spot.scale);
-      dummy.updateMatrix();
-      trunkMesh.setMatrixAt(i, dummy.matrix);
-      lowerMesh.setMatrixAt(i, dummy.matrix);
-      upperMesh.setMatrixAt(i, dummy.matrix);
-
-      color.setHSL(0.28 + Math.random() * 0.06, 0.36 + Math.random() * 0.2, 0.26 + Math.random() * 0.14);
-      lowerMesh.setColorAt(i, color);
-      lowerColors.push(color.clone());
-      color.setHSL(0.28 + Math.random() * 0.06, 0.36 + Math.random() * 0.2, 0.24 + Math.random() * 0.13);
-      upperMesh.setColorAt(i, color);
-      upperColors.push(color.clone());
-    });
-    this.leafMeshes = [
-      { mesh: lowerMesh, colors: lowerColors },
-      { mesh: upperMesh, colors: upperColors },
-    ];
-    trunkMesh.instanceMatrix.needsUpdate = true;
-    lowerMesh.instanceMatrix.needsUpdate = true;
-    upperMesh.instanceMatrix.needsUpdate = true;
-    if (lowerMesh.instanceColor) lowerMesh.instanceColor.needsUpdate = true;
-    if (upperMesh.instanceColor) upperMesh.instanceColor.needsUpdate = true;
-    this.group.add(trunkMesh, lowerMesh, upperMesh);
+    this.plantWoods(far, 15000, { from: hw + 70, treeLine: 200, oak: 0.3 });
 
     // grandstand: local +Z faces the track, rows climb away from it
     if (standSpot) this.addGrandstand(standSpot, hw, maps);
@@ -2275,42 +2037,24 @@ export class Track {
     // pit building behind the pit lane
     if (pitSpot) this.addPitBuilding(pitSpot, hw);
 
-    // bushes close to the circuit
-    const bushGeo = new THREE.IcosahedronGeometry(1, 1);
-    const bushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true });
-    const bushSpots = [];
+    // shrubs close to the circuit
+    const shrubs = [];
     let bushGuard = 0;
-    while (bushSpots.length < 150 && bushGuard++ < 1500) {
+    while (shrubs.length < 170 && bushGuard++ < 2500) {
       const idx = Math.floor(Math.random() * this.count);
       const u = idx / this.count;
-      if (u < 0.07 || u > 0.93) continue;
+      if (u < 0.05 || u > 0.95) continue;
       const s = samples[idx];
       const side = Math.random() < 0.5 ? 1 : -1;
-      const dist = hw + 12 + Math.random() * 26;
+      const dist = hw + 13 + Math.random() * 34;
       const x = s.p.x + s.r.x * dist * side;
       const z = s.p.z + s.r.z * dist * side;
-      if (distToTrack(x, z) < hw + 10.5 || this.inFootprint(x, z, 2)) continue;
-      // follow the embankment down from the verge to the ground
-      const drop = clamp((dist - (hw + 14)) / 20, 0, 1);
-      const groundY = s.p.y * (1 - drop) + 0.02 * drop;
-      bushSpots.push({ x, y: groundY, z, scale: 0.55 + Math.random() * 0.9 });
+      if (grove(x * 0.03 + 9, z * 0.03) < 0.45) continue;
+      if (distToTrack(x, z) < hw + 11.5 || this.inFootprint(x, z, 2)) continue;
+      shrubs.push({ x, y: this.vergeY(idx, side, dist), z, scale: 0.8 + Math.random() * 1.3 });
     }
-    const bushMesh = new THREE.InstancedMesh(bushGeo, bushMat, bushSpots.length);
-    bushMesh.castShadow = true;
-    const bushColors = [];
-    bushSpots.forEach((b, i) => {
-      dummy.position.set(b.x, b.y + b.scale * 0.35, b.z);
-      dummy.rotation.set(0, Math.random() * Math.PI, 0);
-      dummy.scale.set(b.scale * 1.25, b.scale * 0.8, b.scale * 1.25);
-      dummy.updateMatrix();
-      bushMesh.setMatrixAt(i, dummy.matrix);
-      color.setHSL(0.26 + Math.random() * 0.07, 0.38 + Math.random() * 0.18, 0.24 + Math.random() * 0.12);
-      bushMesh.setColorAt(i, color);
-      bushColors.push(color.clone());
-    });
-    this.bushMesh = bushMesh;
-    this.bushColors = bushColors;
-    this.group.add(bushMesh);
+    this.group.add(buildForest({ near, far, shrubs }));
+    this.addGrass();
 
     // floodlights so evening and bad-weather races read well
     this.addFloodlights(samples, hw);
@@ -2330,7 +2074,7 @@ export class Track {
     stand.rotation.y = Math.atan2(anchor.t.x, anchor.t.z) - spot.side * Math.PI / 2;
 
     const crowdMat = new THREE.MeshStandardMaterial({
-      map: maps.crowd,
+      map: maps.standCrowd,
       roughness: 0.95,
       metalness: 0,
     });
@@ -2890,20 +2634,10 @@ export class Track {
       this.group.add(logoMesh);
     }
 
-    // distant horizon hills beyond the stadium rim
-    const mountainMat = new THREE.MeshStandardMaterial({ color: 0x5c725e, roughness: 1, flatShading: true });
-    const mountainMatDark = new THREE.MeshStandardMaterial({ color: 0x4c6152, roughness: 1, flatShading: true });
-    this.mountainMats = [mountainMat, mountainMatDark];
-    for (let i = 0; i < 16; i++) {
-      const angle = (i / 16) * Math.PI * 2 + Math.random() * 0.2;
-      const dist = 780 + Math.random() * 340;
-      const height = 55 + Math.random() * 90;
-      const radius = height * (0.9 + Math.random() * 0.5);
-      const hill = new THREE.Mesh(new THREE.ConeGeometry(radius, height, 7, 1), i % 2 ? mountainMat : mountainMatDark);
-      hill.position.set(Math.cos(angle) * dist, height / 2 - 12, Math.sin(angle) * dist);
-      hill.rotation.y = Math.random() * Math.PI;
-      this.group.add(hill);
-    }
+    // woods beyond the stadium rim
+    const far = [];
+    this.plantWoods(far, 3000, { from: hw + 130, treeLine: 400, oak: 0.7 });
+    this.group.add(buildForest({ far }));
   }
 
   addMountain(samples, hw) {
@@ -2959,21 +2693,16 @@ export class Track {
     // 2. Compute safe reaches on cliff wall (inside) and plunging valley slope (outside)
     const outReach = this.computeSafeReach(outSide, 118, 24);
     const inReach = this.computeSafeReach(inSide, 62, 22);
-    const stride = Math.max(1, Math.floor(n / 280));
+    const stride = Math.max(1, Math.floor(n / 560));
     const sliceIds = [];
     for (let i = 0; i < n; i += stride) sliceIds.push(i);
     const m = sliceIds.length;
 
     // 3. Plunging cliff drop-off slope on outsideSide
-    const slopeRows = 8;
+    const slopeRows = 20;
     const slopePos = new Float32Array((m + 1) * (slopeRows + 1) * 3);
     const slopeUv = new Float32Array((m + 1) * (slopeRows + 1) * 2);
-    const slopeCol = new Float32Array((m + 1) * (slopeRows + 1) * 3);
     const slopeIdx = [];
-    const cRock = new THREE.Color('#8e8b84');
-    const cMoss = new THREE.Color('#475c3b');
-    const cValley = new THREE.Color('#354f2d');
-    const tmpC = new THREE.Color();
 
     let arc = 0;
     for (let k = 0; k <= m; k++) {
@@ -2995,8 +2724,8 @@ export class Track {
         const wx = s.p.x + s.r.x * (outSide * lat);
         const wz = s.p.z + s.r.z * (outSide * lat);
         if (f > 0.06 && f < 0.96) {
-          const crag = fbm3(wx * 0.045, y * 0.045, wz * 0.045, 3);
-          y += crag * 5.5 * Math.sin(f * Math.PI);
+          const crag = fbm3(wx * 0.045, y * 0.045, wz * 0.045, 5);
+          y += crag * 8.5 * Math.sin(f * Math.PI);
         }
         const vi = k * (slopeRows + 1) + r;
         slopePos[vi * 3 + 0] = wx;
@@ -3004,12 +2733,6 @@ export class Track {
         slopePos[vi * 3 + 2] = wz;
         slopeUv[vi * 2 + 0] = arc * 0.06;
         slopeUv[vi * 2 + 1] = f * 7.0;
-
-        if (f < 0.22) tmpC.copy(cRock).lerp(cMoss, f / 0.22);
-        else tmpC.copy(cMoss).lerp(cValley, (f - 0.22) / 0.78);
-        slopeCol[vi * 3 + 0] = tmpC.r;
-        slopeCol[vi * 3 + 1] = tmpC.g;
-        slopeCol[vi * 3 + 2] = tmpC.b;
       }
     }
     for (let k = 0; k < m; k++) {
@@ -3024,32 +2747,19 @@ export class Track {
     const slopeGeo = new THREE.BufferGeometry();
     slopeGeo.setAttribute('position', new THREE.BufferAttribute(slopePos, 3));
     slopeGeo.setAttribute('uv', new THREE.BufferAttribute(slopeUv, 2));
-    slopeGeo.setAttribute('color', new THREE.BufferAttribute(slopeCol, 3));
     slopeGeo.setIndex(slopeIdx);
     slopeGeo.computeVertexNormals();
-    this.slopeMat = new THREE.MeshStandardMaterial({
-      map: maps.mountainRock,
-      vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.02,
-      flatShading: true,
-      side: THREE.DoubleSide,
-    });
+    this.slopeMat = landMaterial({ side: THREE.DoubleSide, snowLine: 165, rockiness: 0.02 });
     const slopeMesh = new THREE.Mesh(slopeGeo, this.slopeMat);
     slopeMesh.receiveShadow = true;
     this.group.add(slopeMesh);
 
     // 4. Towering craggy granite cliff wall & mountain massif on insideSide
-    const cliffRows = 11;
+    const cliffRows = 30;
     const cliffPos = new Float32Array((m + 1) * (cliffRows + 1) * 3);
     const cliffUv = new Float32Array((m + 1) * (cliffRows + 1) * 2);
-    const cliffCol = new Float32Array((m + 1) * (cliffRows + 1) * 3);
     const cliffIdx = [];
     const cliffTopSpots = [];
-
-    const cBase = new THREE.Color('#97948c');
-    const cStrata = new THREE.Color('#b6a58e');
-    const cCrest = new THREE.Color('#7c8276');
 
     arc = 0;
     for (let k = 0; k <= m; k++) {
@@ -3084,7 +2794,8 @@ export class Track {
         let wx = s.p.x + s.r.x * (inSide * lat);
         let wz = s.p.z + s.r.z * (inSide * lat);
         if (f > 0.04) {
-          const crag = fbm3(wx * 0.085, y * 0.095, wz * 0.085, 3);
+          // broad buttresses with sharper breaks on top
+          const crag = fbm3(wx * 0.055, y * 0.05, wz * 0.055, 5) * 1.35;
           const latJitter = crag * Math.min(4.2, safeIn * 0.24) * Math.sin(f * Math.PI);
           const safeLat = Math.max(lim + 0.12, lat + latJitter);
           wx = s.p.x + s.r.x * (inSide * safeLat);
@@ -3099,15 +2810,7 @@ export class Track {
         cliffUv[vi * 2 + 0] = arc * 0.08;
         cliffUv[vi * 2 + 1] = f * 6.8;
 
-        const shade = 0.88 + 0.22 * fbm3(wx * 0.12, y * 0.12, wz * 0.12, 2);
-        if (f < 0.55) tmpC.copy(cBase).lerp(cStrata, f / 0.55);
-        else tmpC.copy(cStrata).lerp(cCrest, (f - 0.55) / 0.45);
-        tmpC.multiplyScalar(shade);
-        cliffCol[vi * 3 + 0] = tmpC.r;
-        cliffCol[vi * 3 + 1] = tmpC.g;
-        cliffCol[vi * 3 + 2] = tmpC.b;
-
-        if (k < m && (r === cliffRows - 2 || r === cliffRows - 3) && safeIn >= 10) {
+        if (k < m && r > cliffRows * 0.79 && r < cliffRows - 1 && (k + r) % 3 === 0 && safeIn >= 10) {
           cliffTopSpots.push({ x: wx, y: y - 1.35, z: wz });
         }
       }
@@ -3124,17 +2827,9 @@ export class Track {
     const cliffGeo = new THREE.BufferGeometry();
     cliffGeo.setAttribute('position', new THREE.BufferAttribute(cliffPos, 3));
     cliffGeo.setAttribute('uv', new THREE.BufferAttribute(cliffUv, 2));
-    cliffGeo.setAttribute('color', new THREE.BufferAttribute(cliffCol, 3));
     cliffGeo.setIndex(cliffIdx);
     cliffGeo.computeVertexNormals();
-    this.cliffMat = new THREE.MeshStandardMaterial({
-      map: maps.mountainRock,
-      vertexColors: true,
-      roughness: 0.94,
-      metalness: 0.02,
-      flatShading: true,
-      side: THREE.DoubleSide,
-    });
+    this.cliffMat = landMaterial({ side: THREE.DoubleSide, snowLine: 165, rockiness: 0.1 });
     const cliffMesh = new THREE.Mesh(cliffGeo, this.cliffMat);
     cliffMesh.castShadow = true;
     cliffMesh.receiveShadow = true;
@@ -3248,12 +2943,7 @@ export class Track {
       tunGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tunUv, 2));
       tunGeo.setIndex(tunIdx);
       tunGeo.computeVertexNormals();
-      const tunMat = new THREE.MeshStandardMaterial({
-        map: maps.mountainRock,
-        color: 0x8f8c86,
-        roughness: 0.95,
-        side: THREE.DoubleSide,
-      });
+      const tunMat = landMaterial({ side: THREE.DoubleSide, rockiness: 0.8 });
       const tunMesh = new THREE.Mesh(tunGeo, tunMat);
       tunMesh.castShadow = true;
       tunMesh.receiveShadow = true;
@@ -3299,182 +2989,141 @@ export class Track {
     refMesh.instanceMatrix.needsUpdate = true;
     this.group.add(postMesh, refMesh);
 
-    // 7. Alpine pine trees perched along the cliff crest + down in the deep valley
-    const treeSpots = [];
-    for (let i = 0; i < cliffTopSpots.length; i++) {
-      if (Math.random() < 0.62) {
-        const sp = cliffTopSpots[i];
-        treeSpots.push({
-          x: sp.x + (Math.random() - 0.5) * 3.5,
-          y: sp.y,
-          z: sp.z + (Math.random() - 0.5) * 3.5,
-          scale: 0.7 + Math.random() * 1.35,
-        });
-      }
+    // 7. Firs along the cliff crest and down the drop, thinning out where rock is bare
+    const near = [];
+    const shrubs = [];
+    for (const sp of cliffTopSpots) {
+      const t = { x: sp.x + (Math.random() - 0.5) * 3, y: sp.y + 0.6, z: sp.z + (Math.random() - 0.5) * 3 };
+      if (natureNoise(t.x * 0.03, t.z * 0.03) < 0.42) continue;
+      if (Math.random() < 0.34) near.push({ ...t, kind: 'fir', scale: 0.55 + Math.random() * 0.75 });
+      else if (Math.random() < 0.3) shrubs.push({ ...t, y: t.y + 0.4, scale: 0.7 + Math.random() });
     }
-    // trees along the cliff drop-off edge & valley slopes (peeking just over the stone parapet too)
+    // a point on the drop beside the road, read straight from the slope mesh
+    const onSlope = (k, f) => {
+      const r = Math.min(slopeRows - 0.001, f * slopeRows);
+      const r0 = Math.floor(r);
+      const a = (k * (slopeRows + 1) + r0) * 3;
+      const w = r - r0;
+      const at = (o) => slopePos[a + o] + (slopePos[a + 3 + o] - slopePos[a + o]) * w;
+      return { x: at(0), y: at(1), z: at(2) };
+    };
     let guard = 0;
-    while (treeSpots.length < 480 && guard++ < 4500) {
-      const i = Math.floor(Math.random() * m);
-      const s = samples[sliceIds[i]];
-      const reach = outReach[sliceIds[i]];
-      if (reach < 18) continue;
-      const f = 0.08 + Math.random() * 0.88;
-      const lat = lim + 0.55 + this.pitExtra(sliceIds[i]) + Math.pow(f, 1.35) * reach;
-      const targetY = Math.max(-85, s.p.y - reach * 0.85);
-      const y = s.p.y - 0.35 + (targetY - (s.p.y - 0.35)) * Math.pow(f, 0.72);
-      const wx = s.p.x + s.r.x * (outSide * lat) + (Math.random() - 0.5) * 8;
-      const wz = s.p.z + s.r.z * (outSide * lat) + (Math.random() - 0.5) * 8;
-      if (this.trackDist(wx, wz, 4) < lim + 3.2) continue;
-      treeSpots.push({ x: wx, y: y - 0.4, z: wz, scale: 0.9 + Math.random() * 1.5 });
+    while (near.length < 340 && guard++ < 6000) {
+      const k = Math.floor(Math.random() * m);
+      if (outReach[sliceIds[k]] < 18) continue;
+      const p = onSlope(k, 0.1 + Math.random() * 0.88);
+      if (natureNoise(p.x * 0.022, p.z * 0.022) < 0.45) continue;
+      if (this.trackDist(p.x, p.z, 4) < lim + 4) continue;
+      near.push({ ...p, y: p.y - 0.3, kind: 'fir', scale: 0.75 + Math.random() * 0.85 });
     }
-    // distant valley floor pine clusters
-    for (let i = 0; i < 160; i++) {
-      const ang = Math.random() * Math.PI * 2;
-      const dist = 340 + Math.random() * 440;
-      const wx = Math.cos(ang) * dist;
-      const wz = Math.sin(ang) * dist;
-      if (this.trackDist(wx, wz, 4) < 65) continue;
-      treeSpots.push({ x: wx, y: -85, z: wz, scale: 1.5 + Math.random() * 2.2 });
+    guard = 0;
+    while (shrubs.length < 170 && guard++ < 1500) {
+      const k = Math.floor(Math.random() * m);
+      if (outReach[sliceIds[k]] < 12) continue;
+      const p = onSlope(k, 0.03 + Math.random() * 0.3);
+      if (this.trackDist(p.x, p.z, 4) < lim + 1.5) continue;
+      shrubs.push({ ...p, scale: 0.6 + Math.random() * 1.1 });
     }
+    const far = [];
+    this.plantWoods(far, 15000, { from: 175, treeLine: 140, oak: 0.03, floor: -80 });
+    this.group.add(buildForest({ near, far, shrubs }));
 
-    const trunkGeo = new THREE.CylinderGeometry(0.14, 0.28, 2.4, 6);
-    trunkGeo.translate(0, 1.2, 0);
-    const lowerGeo = new THREE.ConeGeometry(1.9, 5.4, 7);
-    lowerGeo.translate(0, 4.2, 0);
-    const upperGeo = new THREE.ConeGeometry(1.3, 4.4, 7);
-    upperGeo.translate(0, 7.1, 0);
-
-    this.trunkMat = new THREE.MeshStandardMaterial({ color: 0x3f3124, roughness: 1 });
-    this.leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, flatShading: true });
-    const trunkMesh = new THREE.InstancedMesh(trunkGeo, this.trunkMat, treeSpots.length);
-    const lowerMesh = new THREE.InstancedMesh(lowerGeo, this.leafMat, treeSpots.length);
-    const upperMesh = new THREE.InstancedMesh(upperGeo, this.leafMat, treeSpots.length);
-    trunkMesh.castShadow = true;
-    lowerMesh.castShadow = true;
-    upperMesh.castShadow = true;
-
-    const color = new THREE.Color();
-    const lowerColors = [];
-    const upperColors = [];
-    treeSpots.forEach((sp, i) => {
-      dummy.position.set(sp.x, sp.y, sp.z);
-      dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
-      dummy.scale.setScalar(sp.scale);
-      dummy.updateMatrix();
-      trunkMesh.setMatrixAt(i, dummy.matrix);
-      lowerMesh.setMatrixAt(i, dummy.matrix);
-      upperMesh.setMatrixAt(i, dummy.matrix);
-
-      color.setHSL(0.32 + Math.random() * 0.05, 0.34 + Math.random() * 0.16, 0.16 + Math.random() * 0.11);
-      lowerMesh.setColorAt(i, color);
-      lowerColors.push(color.clone());
-      color.setHSL(0.32 + Math.random() * 0.05, 0.34 + Math.random() * 0.16, 0.18 + Math.random() * 0.11);
-      upperMesh.setColorAt(i, color);
-      upperColors.push(color.clone());
-    });
-    this.leafMeshes = [
-      { mesh: lowerMesh, colors: lowerColors },
-      { mesh: upperMesh, colors: upperColors },
-    ];
-    trunkMesh.instanceMatrix.needsUpdate = true;
-    lowerMesh.instanceMatrix.needsUpdate = true;
-    upperMesh.instanceMatrix.needsUpdate = true;
-    if (lowerMesh.instanceColor) lowerMesh.instanceColor.needsUpdate = true;
-    if (upperMesh.instanceColor) upperMesh.instanceColor.needsUpdate = true;
-    this.group.add(trunkMesh, lowerMesh, upperMesh);
-
-    // 8. Winding silver-blue valley river cutting across the deep valley floor
-    const rivPts = [];
-    const rivSteps = 80;
-    for (let i = 0; i < rivSteps; i++) {
-      const a = (i / rivSteps) * Math.PI * 2;
-      const rad = 520 + Math.sin(a * 3 + 0.5) * 140 + Math.cos(a * 5) * 55;
-      rivPts.push(new THREE.Vector3(Math.cos(a) * rad, -84.3, Math.sin(a) * rad));
-    }
-    const rivCurve = new THREE.CatmullRomCurve3(rivPts, true);
-    const rivFrames = rivCurve.getSpacedPoints(180);
-    const rivPos = [];
-    const rivIdx = [];
-    for (let i = 0; i < rivFrames.length; i++) {
-      const p = rivFrames[i];
-      const next = rivFrames[(i + 1) % rivFrames.length];
-      const dx = next.x - p.x;
-      const dz = next.z - p.z;
-      const len = Math.hypot(dx, dz) || 1;
-      const rx = -dz / len;
-      const rz = dx / len;
-      const w = 14 + Math.sin(i * 0.2) * 4;
-      rivPos.push(p.x - rx * w, -84.3, p.z - rz * w, p.x + rx * w, -84.3, p.z + rz * w);
-      if (i < rivFrames.length - 1) {
-        const a = i * 2;
-        rivIdx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+    // rough grass on the first metres of the drop, just past the wall
+    const chunks = [];
+    for (let k = 0; k < m; k += 12) {
+      const spots = [];
+      for (let q = 0; q < 12 && k + q < m; q++) {
+        if (outReach[sliceIds[k + q]] < 10) continue;
+        for (let e = 0; e < 42; e++) {
+          const p = onSlope(k + q, 0.015 + Math.pow(Math.random(), 1.5) * 0.4);
+          if (this.trackDist(p.x, p.z, 5) < lim + 0.7) continue;
+          spots.push(p);
+        }
       }
+      chunks.push(spots);
     }
-    const rivGeo = new THREE.BufferGeometry();
-    rivGeo.setAttribute('position', new THREE.Float32BufferAttribute(rivPos, 3));
-    rivGeo.setIndex(rivIdx);
-    rivGeo.computeVertexNormals();
-    const rivMat = new THREE.MeshStandardMaterial({
-      color: 0x3b6778,
-      roughness: 0.12,
-      metalness: 0.45,
-      envMapIntensity: 1.4,
-    });
-    this.group.add(new THREE.Mesh(rivGeo, rivMat));
+    this.grass = new GrassField(chunks, { height: 0.5 });
+    this.group.add(this.grass.group);
 
-    // 9. Distant snow-capped jagged alpine mountain peaks around the valley
-    const peakMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.92,
-      metalness: 0.02,
-      flatShading: true,
-    });
-    this.alpinePeakMat = peakMat;
-    const cPeakForest = new THREE.Color('#2c4230');
-    const cPeakRock = new THREE.Color('#5a626b');
-    const cPeakSnow = new THREE.Color('#eef4fa');
+    // 8. A lake fills the valley between the road and the peaks
+    this.water = buildWater(2900, -82, this.terrain.centre);
+    this.group.add(this.water);
+  }
 
-    for (let i = 0; i < 24; i++) {
-      const ang = (i / 24) * Math.PI * 2 + (Math.random() - 0.5) * 0.14;
-      const dist = 620 + Math.random() * 680;
-      const height = 185 + Math.random() * 185;
-      const radius = height * (0.95 + Math.random() * 0.55);
-      const geo = new THREE.ConeGeometry(radius, height, 14, 7);
-      const posAttr = geo.attributes.position;
-      const cols = new Float32Array(posAttr.count * 3);
-      const cx = Math.cos(ang) * dist;
-      const cz = Math.sin(ang) * dist;
-      const baseY = -85 + height / 2 - 12;
+  /* ── Land helpers ──────────────────────────────────────── */
 
-      for (let v = 0; v < posAttr.count; v++) {
-        let vx = posAttr.getX(v);
-        let vy = posAttr.getY(v);
-        let vz = posAttr.getZ(v);
-        const hFrac = clamp((vy + height / 2) / height, 0, 1);
-        const r = ridge2((vx + cx) * 0.0045, (vz + cz) * 0.0045, 3);
-        const radialScale = 0.72 + r * 0.58;
-        vx *= radialScale;
-        vz *= radialScale;
-        vy += (r - 0.5) * height * 0.24 * hFrac;
-        posAttr.setXYZ(v, vx, vy, vz);
+  groundAt(x, z) { return this.terrain.heightAt(x, z); }
 
-        const snowLine = 0.52 + (r - 0.5) * 0.22;
-        if (hFrac < 0.28) tmpC.copy(cPeakForest).lerp(cPeakRock, hFrac / 0.28);
-        else if (hFrac < snowLine) tmpC.copy(cPeakRock);
-        else tmpC.copy(cPeakRock).lerp(cPeakSnow, clamp((hFrac - snowLine) / 0.18, 0, 1));
-        cols[v * 3 + 0] = tmpC.r;
-        cols[v * 3 + 1] = tmpC.g;
-        cols[v * 3 + 2] = tmpC.b;
-      }
-      geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-      geo.computeVertexNormals();
-      const peak = new THREE.Mesh(geo, peakMat);
-      peak.position.set(cx, baseY, cz);
-      peak.rotation.y = Math.random() * Math.PI;
-      this.group.add(peak);
+  /* Ground height at a lateral distance: level verge, bank down, then open land. */
+  vergeY(i, side, lat) {
+    const s = this.samples[i];
+    const v = this.verges && this.verges[side];
+    if (!v) return 0;
+    const a = Math.abs(v.vergeOut[i]);
+    const b = Math.abs(v.skirtOut[i]);
+    if (lat <= a) return s.p.y - 0.09;
+    if (lat >= b) return 0;
+    const f = (lat - a) / (b - a);
+    return (s.p.y - 0.07) * (1 - f) + 0.02 * f;
+  }
+
+  /* Scatter far trees over the hills: thick on gentle slopes, none on rock, snow or water. */
+  plantWoods(out, count, { from, treeLine, oak, floor = -1e4 }) {
+    const T = this.terrain;
+    let guard = 0;
+    while (out.length < count && guard++ < count * 5) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.pow(Math.random(), 0.72) * (T.reach + 1250);
+      const x = T.centre.x + Math.cos(a) * r;
+      const z = T.centre.z + Math.sin(a) * r;
+      // solid forest inside the groves, single trees outside them
+      const wood = natureNoise(x * 0.0062, z * 0.0062);
+      if (wood < 0.44 && Math.random() < 0.95) continue;
+      if (r < T.reach + from && this.trackDist(x, z, 6) < from) continue;
+      if (this.inFootprint(x, z, 6)) continue;
+      const y = T.heightAt(x, z);
+      if (y < floor || y > treeLine + (Math.random() - 0.5) * 70) continue;
+      const steep = Math.max(Math.abs(T.heightAt(x + 7, z) - y), Math.abs(T.heightAt(x, z + 7) - y)) / 7;
+      if (steep > 0.85) continue;
+      // broadleaf woods low down, conifers higher up
+      const broad = natureNoise(x * 0.004 + 60, z * 0.004 + 60) > 0.5 && y < 60;
+      out.push({ x, y: y - 0.3, z, kind: Math.random() < oak * (broad ? 2.4 : 0.25) ? 'oak' : 'fir', scale: 0.8 + Math.random() * 0.9 });
     }
   }
+
+  /* Standing grass from the barriers out over the banks, denser close to the road. */
+  addGrass() {
+    const chunks = [];
+    const step = Math.max(1, Math.round(26 / this.spacing));
+    const start = this.limit + 0.55;
+    for (const side of [1, -1]) {
+      const v = this.verges[side];
+      if (!v) continue;
+      for (let i0 = 0; i0 < this.count; i0 += step) {
+        const spots = [];
+        for (let i = i0; i < Math.min(this.count, i0 + step); i++) {
+          const s = this.samples[i];
+          const inner = start + (side === this.pitSide ? this.pitExtra(i) : 0);
+          const outer = Math.min(this.limit + 56, this.room[side][i] / 2 + 2);
+          const n = Math.round(this.spacing * 46);
+          for (let k = 0; k < n; k++) {
+            const lat = inner + Math.pow(Math.random(), 1.75) * (outer - inner);
+            const along = (Math.random() - 0.5) * this.spacing;
+            const x = s.p.x + s.r.x * lat * side + s.t.x * along;
+            const z = s.p.z + s.r.z * lat * side + s.t.z * along;
+            if (lat > 16 && this.trackDist(x, z, 6) < Math.min(lat - 3, this.limit + 6)) continue;
+            if (this.inFootprint(x, z, 1)) continue;
+            spots.push({ x, y: this.vergeY(i, side, lat), z });
+          }
+        }
+        chunks.push(spots);
+      }
+    }
+    this.grass = new GrassField(chunks, { height: 0.36 });
+    this.group.add(this.grass.group);
+  }
+
+  setQuality(q) { if (this.grass) this.grass.setQuality(q); }
 
   /* Match ground, road and vegetation to the selected environment. */
   setEnvironment(name) {
@@ -3486,25 +3135,15 @@ export class Track {
     const isDaytona = this.scenery === 'daytona';
     const isMountain = this.scenery === 'mountain';
 
-    this.groundMat.map = snowy ? maps.groundSnow : isMountain ? maps.groundValley : isDaytona ? maps.groundDaytona : maps.groundGrass;
-    this.groundMat.color.set(snowy ? '#ffffff' : wet ? '#aab5aa' : '#ffffff');
-    this.groundMat.needsUpdate = true;
-
-    if (this.grassSkirtMat) {
-      this.grassSkirtMat.map = snowy ? maps.snow : isDaytona ? maps.daytonaTurf : maps.grass;
-      this.grassSkirtMat.color.set('#ffffff');
-      this.grassSkirtMat.needsUpdate = true;
-    }
-
     this.roadMat.map = snowy
       ? maps.snowRoad
       : isMountain
         ? (wet ? maps.wetMountainRoad : maps.mountainRoad)
         : (wet ? maps.wetAsphalt : maps.asphalt);
-    this.roadMat.roughness = wet ? 0.15 : snowy ? 0.42 : 0.58;
-    this.roadMat.metalness = wet ? 0.38 : snowy ? 0.06 : 0.16;
-    this.roadMat.envMapIntensity = wet ? 1.8 : snowy ? 0.8 : 1.0;
-    this.roadMat.color.set('#ffffff');
+    this.roadMat.roughness = wet ? 0.2 : snowy ? 0.6 : 0.86;
+    this.roadMat.metalness = 0;
+    this.roadMat.envMapIntensity = wet ? 1.6 : 0.8;
+    this.roadMat.color.set(isMountain ? '#fff1e0' : '#ffffff');
     this.roadMat.needsUpdate = true;
 
     this.gravelMat.map = snowy ? maps.snow : isMountain ? maps.mountainShoulder : isDaytona ? maps.daytonaApron : maps.gravel;
@@ -3518,42 +3157,11 @@ export class Track {
     this.kerbMat.roughness = wet ? 0.3 : isMountain ? 0.9 : 0.55;
     this.kerbMat.envMapIntensity = wet ? 1.3 : isMountain ? 0.4 : 0.7;
 
-    if (this.cliffMat) {
-      this.cliffMat.color.set(snowy ? '#cfd7e0' : wet ? '#b2b6bc' : '#ffffff');
-    }
-    if (this.slopeMat) {
-      this.slopeMat.color.set(snowy ? '#d6e0ec' : wet ? '#aeb4b8' : '#ffffff');
-    }
     if (this.stoneWallMat) {
       this.stoneWallMat.color.set(snowy ? '#dce3ec' : wet ? '#b4b8be' : '#ffffff');
     }
-    if (this.alpinePeakMat) {
-      this.alpinePeakMat.color.set(snowy ? '#d8e3ef' : '#ffffff');
-    }
-
-    if (this.mountainMats) {
-      this.mountainMats[0].color.set(snowy ? '#b9c5d2' : isDaytona ? '#5c725e' : '#6f8272');
-      this.mountainMats[1].color.set(snowy ? '#a6b4c4' : isDaytona ? '#4c6152' : '#5b6d6a');
-    }
-    if (this.trunkMat) this.trunkMat.color.set(snowy ? '#5a5758' : isMountain ? '#3f3124' : '#4a3a2a');
-    if (this.leafMat) this.leafMat.color.set('#ffffff');
-
-    const c = new THREE.Color();
-    for (const set of this.leafMeshes || []) {
-      for (let i = 0; i < set.colors.length; i++) {
-        if (snowy) c.setHSL(0.58, 0.16, 0.74 + ((i * 37) % 10) * 0.012);
-        else c.copy(set.colors[i]);
-        set.mesh.setColorAt(i, c);
-      }
-      if (set.mesh.instanceColor) set.mesh.instanceColor.needsUpdate = true;
-    }
-    if (this.bushMesh) {
-      for (let i = 0; i < this.bushColors.length; i++) {
-        if (snowy) c.setHSL(0.58, 0.14, 0.76 + ((i * 53) % 10) * 0.011);
-        else c.copy(this.bushColors[i]);
-        this.bushMesh.setColorAt(i, c);
-      }
-      if (this.bushMesh.instanceColor) this.bushMesh.instanceColor.needsUpdate = true;
+    if (this.water) {
+      this.water.material.color.set({ sunny: '#16313a', cloudy: '#1d3038', rainy: '#1a262d', snowy: '#4a5d69', sunset: '#2b2a35', evening: '#050a14' }[key]);
     }
     if (this.lampMat) {
       this.lampMat.emissiveIntensity = {

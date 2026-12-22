@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import '@fontsource/barlow/latin-400.css';
+import '@fontsource/barlow/latin-500.css';
+import '@fontsource/barlow/latin-600.css';
+import '@fontsource/barlow-condensed/latin-600.css';
+import '@fontsource/barlow-condensed/latin-700.css';
 import './style.css';
 import { createStage } from './scene.js';
 import { createTrack, JUMP_LENGTH, BOOST_LENGTH, HILL_HEIGHTS, elevationAtLap } from './track.js';
@@ -6,6 +11,7 @@ import { createCar, CAR_BODIES } from './car.js';
 import { audio } from './audio.js';
 import { community, savedDriverName, saveDriverName } from './community.js';
 import { createCommunityPanel } from './communityPanel.js';
+import { createShowcase } from './showcase.js';
 import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
 import { CarPhysics, DAMAGE_ZONES } from './physics.js';
 import { RivalField, DIFFICULTY } from './rivals.js';
@@ -14,6 +20,7 @@ import { PartyManager } from './party.js';
 const $ = (id) => document.getElementById(id);
 
 const stage = createStage();
+const showcase = createShowcase(stage, $('homeCover'));
 
 const menuEl = $('menu');
 const board = $('board');
@@ -38,6 +45,9 @@ const gauge = $('gauge');
 const gaugeCtx = gauge.getContext('2d');
 const posEl = $('pos');
 const homeEl = $('home');
+const homeTitleEl = $('homeTitle');
+const homeCoverEl = $('homeCover');
+const homeCarEl = $('homeCar');
 const settingsEl = $('settings');
 const qualitySeg = $('qualitySeg');
 const qualityHint = $('qualityHint');
@@ -106,6 +116,8 @@ const damageReportEl = $('damageReport');
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TOTAL_LAPS = 3;
+const REV_W = 264;
+const REV_H = 12;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /* ── Board state ─────────────────────────────────────────── */
@@ -164,7 +176,7 @@ const party = new PartyManager({
   onStart: (payload) => handlePartyStart(payload),
   onError: (message) => {
     setPartyMessage(message);
-    showToast(message.toUpperCase(), true, 2200);
+    showToast(message, true, 2200);
   },
 });
 
@@ -263,6 +275,8 @@ const isNightEnv = (name) => name === 'evening' || name === 'rainy' || name === 
 
 function applyQuality(name) {
   quality = stage.setQuality(name);
+  if (race.track) race.track.setQuality(quality);
+  if (showcase.shown) enterShowcase();
   try { localStorage.setItem('apex-quality', quality); } catch { /* noop */ }
   qualitySeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.q === quality);
@@ -418,7 +432,7 @@ function lockTrackControls() {
 
 function guardTrackEdit() {
   if (canEditTrack()) return true;
-  showToast('THE HOST CONTROLS THE TRACK SETTINGS', true, 1500);
+  showToast('The host controls the track settings', true, 1500);
   return false;
 }
 
@@ -436,65 +450,106 @@ function resize() {
   H = window.innerHeight;
   fitCanvas(board, boardCtx, W, H);
   fitCanvas(minimap, mapCtx, 260, 260);
-  fitCanvas(gauge, gaugeCtx, 300, 300);
+  fitCanvas(gauge, gaugeCtx, REV_W, REV_H);
 }
 
 /* ── Board drawing ───────────────────────────────────────── */
 
-function drawBackdrop(g) {
-  const bg = g.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, '#0e1713');
-  bg.addColorStop(0.55, '#0a100d');
-  bg.addColorStop(1, '#070b09');
-  g.fillStyle = bg;
+/* The board is a site map: ground, woods and height lines from one noise field.
+   It is drawn once per window size and then copied. */
+let sitePlan = null;
+
+const hashXY = (x, y) => {
+  const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+};
+function valueNoise(x, y) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const u = (x - xi) ** 2 * (3 - 2 * (x - xi));
+  const v = (y - yi) ** 2 * (3 - 2 * (y - yi));
+  const top = hashXY(xi, yi) * (1 - u) + hashXY(xi + 1, yi) * u;
+  const low = hashXY(xi, yi + 1) * (1 - u) + hashXY(xi + 1, yi + 1) * u;
+  return top * (1 - v) + low * v;
+}
+const siteHeight = (x, y) => valueNoise(x / 310 + 3.1, y / 310 + 8.4) * 0.66
+  + valueNoise(x / 130 + 20, y / 130) * 0.25 + valueNoise(x / 55, y / 55 + 40) * 0.09;
+
+function makeSitePlan() {
+  const c = document.createElement('canvas');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  c.width = Math.round(W * dpr);
+  c.height = Math.round(H * dpr);
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  g.fillStyle = '#2f3a30';
   g.fillRect(0, 0, W, H);
 
-  const light = g.createRadialGradient(W * 0.5, H * 0.42, 0, W * 0.5, H * 0.42, Math.max(W, H) * 0.7);
-  light.addColorStop(0, 'rgba(60, 100, 74, 0.3)');
-  light.addColorStop(1, 'rgba(0,0,0,0)');
-  g.fillStyle = light;
-  g.fillRect(0, 0, W, H);
+  const step = 10;
+  const nx = Math.ceil(W / step) + 1;
+  const ny = Math.ceil(H / step) + 1;
+  const f = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) f[j * nx + i] = siteHeight(i * step, j * step);
 
-  const step = 54;
-  g.lineWidth = 1;
-  g.strokeStyle = 'rgba(160, 230, 190, 0.06)';
-  g.beginPath();
-  for (let x = 0; x <= W; x += step) {
-    g.moveTo(x + 0.5, 0);
-    g.lineTo(x + 0.5, H);
-  }
-  for (let y = 0; y <= H; y += step) {
-    g.moveTo(0, y + 0.5);
-    g.lineTo(W, y + 0.5);
-  }
-  g.stroke();
-
-  // soft contour rings, like a site plan
-  g.strokeStyle = 'rgba(130, 210, 160, 0.05)';
-  for (let i = 1; i <= 7; i++) {
-    g.beginPath();
-    g.ellipse(W / 2, H / 2, 120 + i * 108, 80 + i * 74, -0.22, 0, Math.PI * 2);
-    g.stroke();
-  }
-
-  // small crosshair marks
-  g.strokeStyle = 'rgba(170, 240, 200, 0.14)';
-  for (let x = step * 3; x < W; x += step * 6) {
-    for (let y = step * 3; y < H; y += step * 6) {
-      g.beginPath();
-      g.moveTo(x - 4, y);
-      g.lineTo(x + 4, y);
-      g.moveTo(x, y - 4);
-      g.lineTo(x, y + 4);
-      g.stroke();
+  // the map gets lighter as the land gets higher
+  for (let j = 0; j < ny - 1; j++) {
+    for (let i = 0; i < nx - 1; i++) {
+      const h = clamp((f[j * nx + i] - 0.25) / 0.5, 0, 1);
+      g.fillStyle = `rgba(150, 156, 112, ${(h * 0.24).toFixed(3)})`;
+      g.fillRect(i * step, j * step, step, step);
     }
   }
 
-  const vignette = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.25, W / 2, H / 2, Math.max(W, H) * 0.78);
-  vignette.addColorStop(0, 'rgba(0,0,0,0)');
-  vignette.addColorStop(1, 'rgba(0,0,0,0.65)');
-  g.fillStyle = vignette;
-  g.fillRect(0, 0, W, H);
+  // woods: clumps of small round crowns in the low ground
+  g.fillStyle = '#243026';
+  for (let y = 0; y < H; y += 9) {
+    for (let x = 0; x < W; x += 9) {
+      if (valueNoise(x / 150 + 60, y / 150 + 11) * 0.8 + hashXY(x, y) * 0.2 < 0.6) continue;
+      g.beginPath();
+      g.arc(x + hashXY(x, y + 1) * 9, y + hashXY(x + 1, y) * 9, 3.4 + hashXY(y, x) * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  // height lines by marching squares; every fourth one is heavier
+  for (let k = 0; k < 18; k++) {
+    const level = 0.16 + k * 0.04;
+    g.beginPath();
+    for (let j = 0; j < ny - 1; j++) {
+      for (let i = 0; i < nx - 1; i++) {
+        const a = f[j * nx + i] - level;
+        const b = f[j * nx + i + 1] - level;
+        const cc = f[(j + 1) * nx + i + 1] - level;
+        const d = f[(j + 1) * nx + i] - level;
+        const pts = [];
+        if (a * b < 0) pts.push([i + a / (a - b), j]);
+        if (b * cc < 0) pts.push([i + 1, j + b / (b - cc)]);
+        if (d * cc < 0) pts.push([i + d / (d - cc), j + 1]);
+        if (a * d < 0) pts.push([i, j + a / (a - d)]);
+        for (let p = 0; p + 1 < pts.length; p += 2) {
+          g.moveTo(pts[p][0] * step, pts[p][1] * step);
+          g.lineTo(pts[p + 1][0] * step, pts[p + 1][1] * step);
+        }
+      }
+    }
+    g.lineWidth = k % 4 === 0 ? 1.5 : 0.8;
+    g.strokeStyle = k % 4 === 0 ? 'rgba(206, 188, 140, 0.34)' : 'rgba(206, 188, 140, 0.2)';
+    g.stroke();
+  }
+
+  // map grid
+  g.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let x = 160.5; x < W; x += 160) { g.moveTo(x, 0); g.lineTo(x, H); }
+  for (let y = 160.5; y < H; y += 160) { g.moveTo(0, y); g.lineTo(W, y); }
+  g.stroke();
+  return c;
+}
+
+function drawBackdrop(g) {
+  if (!sitePlan || sitePlan.w !== W || sitePlan.h !== H) sitePlan = { w: W, h: H, img: makeSitePlan() };
+  g.drawImage(sitePlan.img, 0, 0, W, H);
 }
 
 function strokePath(g, pts, close = true) {
@@ -570,24 +625,18 @@ function drawBoard(time) {
     const t = (time / 4200) % 1;
     const dot = previewPx[Math.floor(t * previewPx.length) % previewPx.length];
     g.fillStyle = '#ff5a1f';
-    g.shadowColor = 'rgba(255,90,31,0.8)';
-    g.shadowBlur = 16;
     g.beginPath();
-    g.arc(dot.x, dot.y, 5, 0, Math.PI * 2);
+    g.arc(dot.x, dot.y, 5.5, 0, Math.PI * 2);
     g.fill();
-    g.shadowBlur = 0;
   }
 
   if (drawing && draft.length > 1) {
     g.lineJoin = 'round';
     g.lineCap = 'round';
-    g.shadowColor = 'rgba(255,90,31,0.55)';
-    g.shadowBlur = 24;
     g.strokeStyle = '#ff5a1f';
     g.lineWidth = 8;
     strokePath(g, draft, false);
     g.stroke();
-    g.shadowBlur = 0;
 
     const s = draft[0];
     g.fillStyle = '#fff';
@@ -602,10 +651,10 @@ function drawBoard(time) {
   }
 
   if (!previewPx && !drawing) {
-    g.fillStyle = 'rgba(255,255,255,0.3)';
-    g.font = '600 11px Helvetica, Arial, sans-serif';
+    g.fillStyle = 'rgba(255,255,255,0.85)';
+    g.font = '600 30px "Barlow Condensed", Helvetica, Arial, sans-serif';
     g.textAlign = 'center';
-    g.fillText('DRAW A CLOSED LOOP', W / 2, H / 2);
+    g.fillText('Draw a closed loop', W / 2, H / 2);
   }
 }
 
@@ -756,7 +805,7 @@ function clearShape() {
   setTool('draw');
   updateToolbar();
   btnDrive.disabled = true;
-  setTip('Drag a loop on the map — or press Random track');
+  setTip('Drag a loop on the map, or press Random track');
 }
 
 function finalizeDraft(byHand) {
@@ -779,7 +828,7 @@ function finalizeDraft(byHand) {
   }
 
   buildShape(pts);
-  setTip('Circuit ready — press Drive');
+  setTip('Circuit ready. Press Drive.');
 }
 
 function randomLoop() {
@@ -805,7 +854,7 @@ function randomLoop() {
   }
 
   buildShape(pts);
-  setTip('Random circuit ready — press Drive');
+  setTip('Random circuit ready. Press Drive.');
 }
 
 /* ── Board events ────────────────────────────────────────── */
@@ -855,7 +904,7 @@ board.addEventListener('pointerleave', () => { hoverPx = null; });
 /* ── Placement tools: jumps, hills and boost pads ────────── */
 
 const TOOL_TIPS = {
-  draw: 'Circuit ready — press Drive',
+  draw: 'Circuit ready. Press Drive.',
   jump: 'Click on the track to place a jump',
   hill: 'Click on the track where the road should climb',
   boost: 'Click on the track to lay a boost pad',
@@ -989,7 +1038,7 @@ function placeOrRemove(p) {
   else list.push(near.u);
   raceSource = null;
   list.sort((a, b) => itemU(a) - itemU(b));
-  setTip(`${noun} placed — press Drive, or add more`);
+  setTip(`${noun} placed. Press Drive, or add more.`);
   audio.ui('place');
   updateToolbar();
 }
@@ -1001,12 +1050,9 @@ function drawJumpMarker(g, at, ghost, bad) {
   g.globalAlpha = ghost ? 0.55 : 1;
   // ramp plate across the road
   g.fillStyle = bad ? '#7a2a22' : '#ff5a1f';
-  g.shadowColor = bad ? 'rgba(255,60,40,0.5)' : 'rgba(255,90,31,0.75)';
-  g.shadowBlur = ghost ? 0 : 14;
   g.beginPath();
   g.roundRect(-9, -15, 18, 30, 4);
   g.fill();
-  g.shadowBlur = 0;
   // hazard lip on the far edge
   g.fillStyle = '#f2c230';
   g.fillRect(5, -15, 4, 30);
@@ -1028,12 +1074,9 @@ function drawBoostMarker(g, at, ghost, bad) {
   g.rotate(at.ang);
   g.globalAlpha = ghost ? 0.55 : 1;
   g.fillStyle = bad ? '#2a3a40' : '#0b3a44';
-  g.shadowColor = bad ? 'rgba(255,60,40,0.5)' : 'rgba(94,240,255,0.85)';
-  g.shadowBlur = ghost ? 0 : 14;
   g.beginPath();
   g.roundRect(-11, -8, 22, 16, 4);
   g.fill();
-  g.shadowBlur = 0;
   g.strokeStyle = bad ? '#c25a4a' : '#5ef0ff';
   g.lineWidth = 2.4;
   g.lineJoin = 'miter';
@@ -1054,8 +1097,6 @@ function drawHillMarker(g, at, h, ghost, bad) {
   const size = 9 + h * 0.55;
   // a little peak standing on the road, height label above
   g.fillStyle = bad ? '#7a2a22' : '#b9935a';
-  g.shadowColor = 'rgba(0,0,0,0.55)';
-  g.shadowBlur = ghost ? 0 : 8;
   g.beginPath();
   g.moveTo(-size, 4);
   g.lineTo(-size * 0.15, -size * 0.95);
@@ -1064,7 +1105,6 @@ function drawHillMarker(g, at, h, ghost, bad) {
   g.lineTo(size, 4);
   g.closePath();
   g.fill();
-  g.shadowBlur = 0;
   g.fillStyle = '#f4f2ec';
   g.beginPath();
   g.moveTo(-size * 0.42, -size * 0.45);
@@ -1072,7 +1112,7 @@ function drawHillMarker(g, at, h, ghost, bad) {
   g.lineTo(size * 0.12, -size * 0.52);
   g.closePath();
   g.fill();
-  g.font = '700 10px Helvetica, Arial, sans-serif';
+  g.font = '700 10px Barlow, Helvetica, Arial, sans-serif';
   g.textAlign = 'center';
   g.fillStyle = bad ? '#ff8f80' : '#ffe2b0';
   g.fillText(`+${h}m`, 0, -size - 4);
@@ -1297,15 +1337,15 @@ function drawMinimap() {
   g.lineJoin = 'round';
   g.lineCap = 'round';
   g.strokeStyle = 'rgba(0,0,0,0.5)';
-  g.lineWidth = 8;
+  g.lineWidth = 11;
   strokePath(g, m.pts);
   g.stroke();
 
   // each sector takes the colour of its time this lap; the live one stays white
   m.sectorPts.forEach((pts, k) => {
     const c = race.curColors[k];
-    g.strokeStyle = c ? SECTOR_COLORS[c] : (k === race.sector ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.5)');
-    g.lineWidth = c ? 3.6 : 3;
+    g.strokeStyle = c ? SECTOR_COLORS[c] : (k === race.sector ? '#ffffff' : 'rgba(255,255,255,0.72)');
+    g.lineWidth = c ? 6 : 5;
     strokePath(g, pts, false);
     g.stroke();
   });
@@ -1335,16 +1375,13 @@ function drawMinimap() {
   g.translate(px, py);
   g.rotate(Math.PI - phys.yaw);
   g.fillStyle = '#ff5a1f';
-  g.shadowColor = 'rgba(255,90,31,0.9)';
-  g.shadowBlur = 12;
   g.beginPath();
-  g.moveTo(0, -7);
-  g.lineTo(5, 6);
-  g.lineTo(-5, 6);
+  g.moveTo(0, -10);
+  g.lineTo(7, 8);
+  g.lineTo(-7, 8);
   g.closePath();
   g.fill();
   g.restore();
-  g.shadowBlur = 0;
 
   // rival dots
   if (race.rivals) {
@@ -1380,65 +1417,17 @@ function drawMinimap() {
 
 /* ── Gauge ───────────────────────────────────────────────── */
 
-function drawGauge(frac, kmh) {
+/* Engine speed as one straight bar: white, then red near the limit. */
+function drawGauge(rpm) {
   const g = gaugeCtx;
-  const S = 300;
-  const cx = S / 2;
-  const cy = S / 2;
-  const r = 112;
-  const a0 = Math.PI * 0.75;
-  const sweep = Math.PI * 1.5;
-
-  g.clearRect(0, 0, S, S);
-
-  g.beginPath();
-  g.arc(cx, cy, r - 12, 0, Math.PI * 2);
-  g.fillStyle = 'rgba(8, 10, 13, 0.5)';
-  g.fill();
-  g.lineWidth = 1;
-  g.strokeStyle = 'rgba(255,255,255,0.12)';
-  g.stroke();
-
-  // redline
-  g.beginPath();
-  g.arc(cx, cy, r, a0 + sweep * 0.84, a0 + sweep);
-  g.strokeStyle = 'rgba(255, 90, 31, 0.55)';
-  g.lineWidth = 3;
-  g.stroke();
-
-  // ticks
-  for (let i = 0; i <= 24; i++) {
-    const a = a0 + sweep * (i / 24);
-    const major = i % 4 === 0;
-    const inner = r - (major ? 20 : 12);
-    g.beginPath();
-    g.moveTo(cx + Math.cos(a) * (r - 4), cy + Math.sin(a) * (r - 4));
-    g.lineTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
-    g.strokeStyle = major ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.26)';
-    g.lineWidth = major ? 2 : 1;
-    g.stroke();
+  const n = 40;
+  const lit = Math.round(clamp(rpm, 0, 1) * n);
+  g.clearRect(0, 0, REV_W, REV_H);
+  for (let i = 0; i < n; i++) {
+    const hot = i >= n * 0.84;
+    g.fillStyle = i < lit ? (hot ? '#ff3b30' : '#ffffff') : (hot ? 'rgba(120, 24, 20, 0.7)' : 'rgba(16, 18, 20, 0.5)');
+    g.fillRect(i * (REV_W / n), 0, REV_W / n - 2, REV_H);
   }
-
-  const a = a0 + sweep * clamp(frac, 0, 1);
-  g.beginPath();
-  g.arc(cx, cy, r, a0, a);
-  const grad = g.createLinearGradient(0, S, S, 0);
-  grad.addColorStop(0, '#ffb066');
-  grad.addColorStop(1, '#ff5a1f');
-  g.strokeStyle = grad;
-  g.lineWidth = 7;
-  g.lineCap = 'round';
-  g.shadowColor = 'rgba(255,90,31,0.65)';
-  g.shadowBlur = 16;
-  g.stroke();
-  g.shadowBlur = 0;
-
-  g.beginPath();
-  g.moveTo(cx + Math.cos(a) * (r - 24), cy + Math.sin(a) * (r - 24));
-  g.lineTo(cx + Math.cos(a) * (r + 2), cy + Math.sin(a) * (r + 2));
-  g.strokeStyle = '#fff';
-  g.lineWidth = 3;
-  g.stroke();
 }
 
 /* ── HUD helpers ─────────────────────────────────────────── */
@@ -1463,10 +1452,12 @@ function showToast(text, small = false, ms = 900) {
 
 function setupWorld() {
   teardown();
+  leaveShowcase(true);
   const halfWidth = 6.4;
   const track = createTrack(worldPts, halfWidth, { jumps: jumpsU, hills, boosts: boostsU, scenery });
   stage.scene.add(track.group);
   track.setEnvironment(environment);
+  track.setQuality(quality);
 
   const car = createCar(paint, carConfig);
   stage.scene.add(car.group);
@@ -1529,7 +1520,7 @@ function setupWorld() {
   lastTimeEl.textContent = '--:--.---';
   speedEl.textContent = '0';
   gearEl.textContent = 'N';
-  posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : (party.inParty() ? 'PARTY' : '—');
+  posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : (party.inParty() ? 'Party' : '—');
 
   stage.setSunTarget(phys.pos);
 }
@@ -1646,7 +1637,7 @@ function completeSector() {
   }
 
   const delta = Number.isFinite(prev) ? t - prev : null;
-  const label = { purple: 'FASTER', green: 'ON PACE', yellow: 'SLOWER', ref: 'FIRST TIME' }[color];
+  const label = { purple: 'Faster', green: 'On pace', yellow: 'Slower', ref: 'First time' }[color];
   sectorFlashEl.innerHTML = `<span>S${i + 1}</span><b>${t.toFixed(3)}</b>`
     + `<em>${delta == null ? label : `${delta <= 0 ? '−' : '+'}${Math.abs(delta).toFixed(3)} · ${label}`}</em>`;
   sectorFlashEl.className = `sector-flash show is-${color}`;
@@ -1682,7 +1673,7 @@ function finishLap() {
   race.lap += 1;
   lapNoEl.textContent = String(race.lap);
   resetSectors();
-  showToast(race.lap === TOTAL_LAPS ? 'FINAL LAP' : `LAP ${race.lap}`, true, 1200);
+  showToast(race.lap === TOTAL_LAPS ? 'Final lap' : `Lap ${race.lap}`, true, 1200);
   audio.lap(race.lap === TOTAL_LAPS ? 'final' : (lapBest && race.lapTimes.length > 1 ? 'best' : 'lap'));
   audio.crowdCheer(0.5);
 }
@@ -1726,8 +1717,8 @@ function finishRace() {
   $('resTotal').textContent = fmt(race.total);
   const { place, field: fieldSize } = raceStandings();
   $('resPlace').textContent = fieldSize > 1
-    ? `POSITION ${place} / ${fieldSize}`
-    : (party.inParty() ? 'PARTY RACE' : 'SOLO RUN');
+    ? `Position ${place} of ${fieldSize}`
+    : (party.inParty() ? 'Party race' : 'Solo run');
   const list = $('resLaps');
   list.innerHTML = '';
   race.lapTimes.forEach((t, i) => {
@@ -1737,11 +1728,11 @@ function finishRace() {
       const c = race.lapColors?.[i]?.[k] || 'ref';
       return `<i class="chip is-${c}">${st == null ? '--' : st.toFixed(2)}</i>`;
     }).join('');
-    li.innerHTML = `<span>LAP ${i + 1}</span><em class="chips">${chips}</em><b>${fmt(t)}</b>`;
+    li.innerHTML = `<span>Lap ${i + 1}</span><em class="chips">${chips}</em><b>${fmt(t)}</b>`;
     list.appendChild(li);
   });
   resultsEl.hidden = false;
-  showToast('FINISH', false, 1600);
+  showToast('Finish', false, 1600);
   audio.finish();
   audio.crowdCheer(1);
   submitCommunityRun();
@@ -1792,6 +1783,10 @@ window.addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
     e.preventDefault();
   }
+  if (!homeEl.hidden && partyPanel.hidden && !communityPanel.isOpen && ['ArrowUp', 'ArrowDown'].includes(e.code)) {
+    moveMenuFocus(e.code === 'ArrowDown' ? 1 : -1);
+    return;
+  }
   keys.add(e.code);
 
   if (e.code === 'KeyR' && (race.mode === 'race' || race.mode === 'countdown' || race.mode === 'done')) {
@@ -1828,7 +1823,7 @@ function readInput() {
 function startRace(fromParty = false) {
   if (!worldPts) return;
   if (!fromParty && isPartyGuest()) {
-    showToast('THE HOST STARTS THE PARTY RACE', true, 1600);
+    showToast('The host starts the party race', true, 1600);
     return;
   }
   setupWorld();
@@ -1876,7 +1871,7 @@ function restartRace(fromParty = false) {
   if (!race.track) return;
   if (!fromParty) {
     if (isPartyGuest()) {
-      showToast('THE HOST RESTARTS THE PARTY RACE', true, 1600);
+      showToast('The host restarts the party race', true, 1600);
       return;
     }
     if (party.isHost()) party.broadcastRestart();
@@ -1901,7 +1896,7 @@ function restartRace(fromParty = false) {
     race.rivals.reset();
     posEl.textContent = race.rivals.rivals.length
       ? `${race.rivals.rivals.length + 1} / ${race.rivals.rivals.length + 1}`
-      : (party.inParty() ? 'PARTY' : '—');
+      : (party.inParty() ? 'Party' : '—');
   }
   race.lastS = race.phys.info.s;
   race.lap = 1;
@@ -1943,6 +1938,26 @@ function backToBoard() {
 
 /* ── Home, pause and settings ────────────────────────────── */
 
+/* Put the player's car on the home screen. The home screen draws first, so
+   building the scene never delays the menu itself. */
+let showcaseTimer = 0;
+function enterShowcase() {
+  clearTimeout(showcaseTimer);
+  homeCoverEl.style.opacity = '1';
+  showcaseTimer = setTimeout(() => {
+    if (race.mode !== 'home' || garage.isOpen) return;
+    showcase.show({ scenery, environment, quality, paint, config: carConfig, night: isNightEnv(environment) });
+  }, 40);
+}
+
+/* Leave the home scene: keep it for a quick return, or free it before a race. */
+function leaveShowcase(free) {
+  clearTimeout(showcaseTimer);
+  if (free) showcase.dispose();
+  else showcase.hide();
+  homeCoverEl.style.opacity = '0';
+}
+
 function showHome(hasResume) {
   homeEl.hidden = false;
   settingsEl.hidden = true;
@@ -1952,10 +1967,30 @@ function showHome(hasResume) {
   resultsEl.hidden = true;
   hud.hidden = true;
   btnResume.hidden = !hasResume;
-  if (!hasResume) {
+  homeTitleEl.textContent = hasResume ? 'Paused' : 'Draw a circuit and race it';
+  homeEl.classList.toggle('is-paused', hasResume);
+  if (hasResume) {
+    homeCoverEl.style.opacity = '0';
+  } else {
     teardown();
     race.mode = 'home';
+    enterShowcase();
   }
+  updateHomeCar();
+  btnResume.focus({ preventScroll: true });
+}
+
+/* Up and Down walk through the buttons of the open home list; Enter presses one. */
+function moveMenuFocus(step) {
+  const list = [...(settingsEl.hidden ? homeMenuEl : settingsEl).querySelectorAll('button')].filter((b) => !b.hidden);
+  const at = list.indexOf(document.activeElement);
+  const next = at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
+  list[next]?.focus();
+}
+
+function updateHomeCar() {
+  const body = CAR_BODIES.find((b) => b.id === carConfig.body) || CAR_BODIES[0];
+  homeCarEl.textContent = body.name;
 }
 
 function goHome() {
@@ -1967,6 +2002,7 @@ function goHome() {
 function openBoard() {
   keys.clear();
   teardown();
+  leaveShowcase(false);
   race.mode = 'menu';
   homeEl.hidden = true;
   settingsEl.hidden = true;
@@ -1984,8 +2020,8 @@ function refreshBoardState() {
   lockTrackControls();
   btnDrive.disabled = guest || !worldPts;
   if (guest) setTip('Party race: the host picks the track and race settings');
-  else if (raceSource) setTip(`Community track: “${raceSource.name}” — press Drive to race it`);
-  else setTip(worldPts ? 'Circuit ready — press Drive' : 'Drag a loop on the map — or press Random track');
+  else if (raceSource) setTip(`Community track: “${raceSource.name}” . Press Drive to race it.`);
+  else setTip(worldPts ? 'Circuit ready. Press Drive.' : 'Drag a loop on the map, or press Random track');
 }
 
 function pauseRace() {
@@ -2041,7 +2077,7 @@ function handleEscape() {
     if (!settingsEl.hidden) closeSettings();
   } else {
     if (!escPause) {
-      showToast('ESC PAUSE IS OFF', true, 1000);
+      showToast('Esc pause is off', true, 1000);
       return;
     }
     pauseRace();
@@ -2061,7 +2097,7 @@ function closeSettings() {
 $('btnAgain').addEventListener('click', () => restartRace());
 $('btnNew').addEventListener('click', () => {
   if (isPartyGuest()) {
-    showToast('THE HOST CONTROLS THE PARTY RACE', true, 1600);
+    showToast('The host controls the party race', true, 1600);
     return;
   }
   backToBoard();
@@ -2126,7 +2162,7 @@ document.addEventListener('click', (e) => {
 /* ── Camera toggle ───────────────────────────────────────── */
 
 const CAMERA_MODES = ['chase', 'first', 'cockpit'];
-const CAMERA_LABELS = { chase: 'CHASE', first: 'HOOD', cockpit: 'COCKPIT' };
+const CAMERA_LABELS = { chase: 'Chase', first: 'Hood', cockpit: 'Cockpit' };
 
 /* Hood and cockpit views hide parts of the car that would block the view. */
 function applyCameraToCar(car) {
@@ -2134,6 +2170,8 @@ function applyCameraToCar(car) {
   // the formula's helmet and halo sit right where the driver's eyes are
   car.setFirstPerson(cameraMode === 'first' || (cockpit && car.bodyId === 'formula'));
   race.cockpitEye = car.setCockpit(cockpit);
+  // the dash already shows speed and gear
+  hud.classList.toggle('is-cockpit', cockpit);
 }
 
 function toggleCamera() {
@@ -2141,7 +2179,7 @@ function toggleCamera() {
   if (race.car) applyCameraToCar(race.car);
   camModeEl.textContent = CAMERA_LABELS[cameraMode];
   if (race.mode === 'paused') updateCamera(0.016);
-  showToast(`${CAMERA_LABELS[cameraMode]} CAM`, true, 900);
+  showToast(`${CAMERA_LABELS[cameraMode]} camera`, true, 900);
 }
 
 /* ── Headlights ──────────────────────────────────────────── */
@@ -2151,9 +2189,9 @@ function applyHeadlights(on, announce = false) {
   try { localStorage.setItem('apex-headlights', headlights ? 'on' : 'off'); } catch { /* noop */ }
   lightsBtn.classList.toggle('is-on', headlights);
   lightsBtn.setAttribute('aria-pressed', String(headlights));
-  lightsBtn.querySelector('b').textContent = headlights ? 'ON' : 'OFF';
+  lightsBtn.querySelector('b').textContent = headlights ? 'On' : 'Off';
   if (race.car) race.car.setHeadlights(headlights);
-  if (announce) showToast(headlights ? 'HEADLIGHTS ON' : 'HEADLIGHTS OFF', true, 800);
+  if (announce) showToast(headlights ? 'Headlights on' : 'Headlights off', true, 800);
 }
 
 lightsBtn.addEventListener('click', () => {
@@ -2197,7 +2235,7 @@ function updatePartyUI() {
 
   if (info) {
     partyHudEl.hidden = false;
-    partyHudEl.textContent = `PARTY ${info.code} · ${info.count} DRIVER${info.count === 1 ? '' : 'S'}`;
+    partyHudEl.textContent = `Party ${info.code} · ${info.count} driver${info.count === 1 ? '' : 's'}`;
   } else {
     partyHudEl.hidden = true;
   }
@@ -2324,7 +2362,7 @@ $('joinForm').addEventListener('submit', async (e) => {
     await party.joinParty(partyCodeInput.value);
     partyCodeInput.value = '';
     partyHomeMsgEl.textContent = '';
-    showToast('JOINED PARTY', true, 1100);
+    showToast('Joined party', true, 1100);
   } catch (err) {
     setPartyMessage(err.message || 'Could not join the party.');
     btnJoinParty.disabled = false;
@@ -2368,6 +2406,8 @@ const garage = createGarage({
   },
   onClose: () => {
     homeEl.hidden = false;
+    updateHomeCar();
+    if (race.mode === 'home') enterShowcase();
   },
   onDraw: () => openBoard(),
 });
@@ -2407,8 +2447,8 @@ btnPost.addEventListener('click', () => {
     // your own laps on it now count on its leaderboard
     raceSource = { id: track.id, name: track.name };
     audio.ui('success');
-    showToast('TRACK POSTED', true, 1600);
-    setTip(`Posted “${track.name}” — press Drive to set the first time`);
+    showToast('Track posted', true, 1600);
+    setTip(`Posted “${track.name}”. Press Drive to set the first time.`);
   });
 });
 
@@ -2438,15 +2478,15 @@ function loadLayoutToBoard(layout) {
 
 function raceCommunityTrack(track) {
   if (party.inParty() && !party.isHost()) {
-    showToast('THE HOST PICKS THE PARTY TRACK', true, 1600);
+    showToast('The host picks the party track', true, 1600);
     return;
   }
   openBoard();
   loadLayoutToBoard(track.layout);
   raceSource = { id: track.id, name: track.name };
-  setTip(`Community track: “${track.name}” — press Drive to race it`);
+  setTip(`Community track: “${track.name}” . Press Drive to race it.`);
   startRace(false);
-  showToast(track.name.toUpperCase(), true, 1400);
+  showToast(track.name, true, 1400);
 }
 $('btnPartyClose').addEventListener('click', closePartyPanel);
 
@@ -2711,7 +2751,7 @@ function handlePartyStart(payload) {
   draft = [];
   btnDrive.disabled = false;
   startRace(true);
-  showToast('PARTY RACE', true, 1300);
+  showToast('Party race', true, 1300);
 }
 
 /* ── Camera + visuals ────────────────────────────────────── */
@@ -2771,7 +2811,8 @@ function updateCamera(dt) {
       cam.position.y += (Math.random() - 0.5) * shake * 0.6;
     }
     cam.lookAt(fpLook);
-    const fovTarget = 70 + Math.min(8, phys.speed * 0.08);
+    // the open single-seater keeps a wide view; a closed cabin looks natural when narrower
+    const fovTarget = (race.car.bodyId === 'formula' ? 70 : 58) + Math.min(6, phys.speed * 0.06);
     cam.fov += (fovTarget - cam.fov) * Math.min(1, dt * 5);
     cam.updateProjectionMatrix();
     return;
@@ -2882,10 +2923,7 @@ function updateHud() {
   const band = 62;
   const gearIndex = Math.min(5, Math.max(0, Math.floor(kmh / band)));
   const within = (kmh - gearIndex * band) / band;
-  const frac = reversed
-    ? Math.min(1, kmh / 60)
-    : clamp((gearIndex + within) / 6, 0, 1);
-  drawGauge(frac, kmh);
+  drawGauge(reversed ? Math.min(1, kmh / 60) : kmh > 2 ? clamp(within, 0.06, 1) : 0.06);
   drawMinimap();
   if (cameraMode === 'cockpit' && race.car) {
     race.car.updateCockpit({
@@ -2896,6 +2934,7 @@ function updateHud() {
       damage: collisionDamage ? phys.damage : 0,
       lights: headlights,
       pit: phys.inPit,
+      night: isNightEnv(environment),
     });
   }
 
@@ -2907,7 +2946,7 @@ function updateHud() {
     const { place, field } = raceStandings();
     posEl.textContent = field > 1
       ? `${place} / ${field}`
-      : (party.inParty() ? 'PARTY' : '—');
+      : (party.inParty() ? 'Party' : '—');
   }
 
   lapTimeEl.textContent = fmt(race.lapClock);
@@ -2928,12 +2967,12 @@ function readDamageParts(raw) {
 // a zone shows up in the HUD once it is this damaged
 const PART_SHOW = 0.15;
 const PART_NOTES = [
-  ['fl', 'FRONT-LEFT WHEEL — STEERING PULLS LEFT'],
-  ['fr', 'FRONT-RIGHT WHEEL — STEERING PULLS RIGHT'],
-  ['rear', 'REAR WING — LESS POWER'],
-  ['front', 'NOSE — LOWER TOP SPEED'],
-  ['rl', 'REAR-LEFT WHEEL — WHEELSPIN'],
-  ['rr', 'REAR-RIGHT WHEEL — WHEELSPIN'],
+  ['fl', 'Front-left wheel: steering pulls left'],
+  ['fr', 'Front-right wheel: steering pulls right'],
+  ['rear', 'Rear wing: less power'],
+  ['front', 'Nose: lower top speed'],
+  ['rl', 'Rear-left wheel: wheelspin'],
+  ['rr', 'Rear-right wheel: wheelspin'],
 ];
 let damageReportText = '';
 
@@ -2962,17 +3001,17 @@ function updatePitHud() {
   }
   pitStatusEl.hidden = false;
   if (phys.servicing) {
-    pitStatusEl.textContent = `PIT STOP — SERVICING ${phys.pitTimer.toFixed(1)}s`;
+    pitStatusEl.textContent = `Pit stop: repairing, ${phys.pitTimer.toFixed(1)}s`;
     pitStatusEl.classList.add('repairing');
   } else if (phys.pitDone) {
-    pitStatusEl.textContent = 'PIT STOP COMPLETE — GO';
+    pitStatusEl.textContent = 'Pit stop complete. Go!';
     pitStatusEl.classList.add('repairing');
   } else if (phys.pitBox) {
     const need = phys.damageEnabled && phys.damage > 0.001;
-    pitStatusEl.textContent = need ? 'PIT STOP — SLOW DOWN TO STOP' : 'PIT STOP — NO DAMAGE';
+    pitStatusEl.textContent = need ? 'Pit stop: slow down to stop' : 'Pit stop: no damage';
     pitStatusEl.classList.remove('repairing');
   } else {
-    pitStatusEl.textContent = 'PIT LANE — SPEED LIMIT';
+    pitStatusEl.textContent = 'Pit lane: speed limit';
     pitStatusEl.classList.remove('repairing');
   }
 }
@@ -3055,7 +3094,7 @@ function update(dt) {
         showToast(String(3 - stage), false, 900);
         audio.countdown(3 - stage);
       } else {
-        showToast('GO', false, 800);
+        showToast('Go', false, 800);
         audio.countdown(0);
         audio.crowdCheer(0.8);
         race.mode = 'race';
@@ -3107,7 +3146,7 @@ function update(dt) {
     lookBackEl.classList.toggle('show', race.lookBack);
     placeCar(dt, input);
     updateRaceAudio(input);
-    race.track.update(dt);
+    race.track.update(dt, stage.camera.position);
 
     // co-op: send our pose about 15 times a second and smooth the others
     partyClock += dt;
@@ -3150,6 +3189,7 @@ function update(dt) {
   }
 
   stage.update(dt);
+  if (race.car) race.car.renderMirrors(stage.renderer, stage.scene, { low: 0, medium: 3, high: 2 }[quality] ?? 0);
   stage.render();
 }
 
@@ -3161,7 +3201,8 @@ function frame(now) {
   if (race.mode === 'menu') {
     drawBoard(now);
   } else if (race.mode === 'home' || race.mode === 'paused') {
-    if (race.track && !garage.isOpen) {
+    if ((race.track || showcase.shown) && !garage.isOpen) {
+      showcase.update(dt);
       stage.update(dt);
       stage.render();
     }
@@ -3190,10 +3231,9 @@ party.restoreSession();
 if (party.session) party.setPaint(paint);
 updateAuthUI();
 lockTrackControls();
-setTip('Drag a loop on the map — or press Random track');
-homeEl.hidden = false;
-menuEl.hidden = true;
+setTip('Drag a loop on the map, or press Random track');
 race.mode = 'home';
+showHome(false);
 requestAnimationFrame(frame);
 
 // small debug handle for in-page checks; dev server only, stripped from builds

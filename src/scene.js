@@ -3,6 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { NATURE, natureTextures } from './nature.js';
 
 export const SUN_DIR = new THREE.Vector3(0.5, 0.62, -0.42).normalize();
 
@@ -10,57 +11,57 @@ export const SUN_DIR = new THREE.Vector3(0.5, 0.62, -0.42).normalize();
 export const ENVIRONMENTS = {
   sunny: {
     label: 'Sunny',
-    top: '#2f6fbd', mid: '#8db6d9', horizon: '#dbe7ee', below: '#6c7b81',
-    glow: '#ffd29a', glowAmt: 0.2, sunDir: [0.5, 0.62, -0.42], sunColor: '#fff0d6', sunIntensity: 3.2,
-    hemiSky: '#d2e6f5', hemiGround: '#2f3d24', hemiIntensity: 0.6,
-    exposure: 1.08, fog: '#c4d5e1', fogNear: 260, fogFar: 1650,
-    cloudColor: '#f4f7fb', cloudOpacity: 0.88, cloudDensity: 0.72, clouds: true,
-    rain: 0, snow: 0, bloom: 0.42, envIntensity: 1.0, stars: 0, sunDisc: 5.0,
+    top: '#2a5f9e', mid: '#6f9fca', horizon: '#cfdde6', below: '#6f7a78',
+    glow: '#ffe2b8', glowAmt: 0.16, sunDir: [0.55, 0.5, -0.46], sunColor: '#ffeccf', sunIntensity: 3.9,
+    hemiSky: '#d3dde6', hemiGround: '#6b6850', hemiIntensity: 0.85,
+    exposure: 0.92, fog: '#b7cad8', fogNear: 260, fogFar: 3400,
+    cloudColor: '#ffffff', cloudShade: '#8d9db0', cloudCover: 0.46, clouds: true,
+    rain: 0, snow: 0, bloom: 0.1, envIntensity: 0.95, stars: 0, sunDisc: 9.0,
   },
   cloudy: {
     label: 'Cloudy',
-    top: '#566a80', mid: '#93a2b2', horizon: '#d0d6dc', below: '#727b80',
-    glow: '#e8edf2', glowAmt: 0.06, sunDir: [0.32, 0.82, -0.3], sunColor: '#e8eef5', sunIntensity: 1.35,
-    hemiSky: '#c8d3df', hemiGround: '#3b4438', hemiIntensity: 0.85,
-    exposure: 1.0, fog: '#b8c1ca', fogNear: 170, fogFar: 1250,
-    cloudColor: '#aab4bf', cloudOpacity: 0.97, cloudDensity: 1, clouds: true,
-    rain: 0, snow: 0, bloom: 0.12, envIntensity: 0.95, stars: 0, sunDisc: 0.5,
+    top: '#6d7f93', mid: '#98a6b3', horizon: '#ccd3d8', below: '#727b80',
+    glow: '#e8edf2', glowAmt: 0.06, sunDir: [0.32, 0.82, -0.3], sunColor: '#eaf0f5', sunIntensity: 1.5,
+    hemiSky: '#cbd5de', hemiGround: '#54543f', hemiIntensity: 1.05,
+    exposure: 0.95, fog: '#b9c2ca', fogNear: 170, fogFar: 2300,
+    cloudColor: '#d9dee3', cloudShade: '#7d8893', cloudCover: 0.86, clouds: true,
+    rain: 0, snow: 0, bloom: 0.08, envIntensity: 0.95, stars: 0, sunDisc: 0,
   },
   rainy: {
     label: 'Rainy',
-    top: '#27313d', mid: '#4c5968', horizon: '#8794a0', below: '#4a545c',
-    glow: '#aebdca', glowAmt: 0.05, sunDir: [0.22, 0.76, -0.3], sunColor: '#b9c7d6', sunIntensity: 0.8,
-    hemiSky: '#9fb1c4', hemiGround: '#29312c', hemiIntensity: 0.8,
-    exposure: 0.96, fog: '#6b7884', fogNear: 55, fogFar: 720,
-    cloudColor: '#4d5865', cloudOpacity: 0.98, cloudDensity: 1, clouds: true,
-    rain: 1, snow: 0, bloom: 0.28, envIntensity: 0.85, stars: 0, sunDisc: 0,
+    top: '#39434e', mid: '#5a6673', horizon: '#8b97a1', below: '#4a545c',
+    glow: '#aebdca', glowAmt: 0.04, sunDir: [0.22, 0.76, -0.3], sunColor: '#bccad8', sunIntensity: 0.85,
+    hemiSky: '#a3b3c3', hemiGround: '#343a30', hemiIntensity: 0.95,
+    exposure: 0.95, fog: '#77848f', fogNear: 55, fogFar: 1050,
+    cloudColor: '#8893a0', cloudShade: '#454f5b', cloudCover: 1, clouds: true,
+    rain: 1, snow: 0, bloom: 0.2, envIntensity: 0.9, stars: 0, sunDisc: 0,
   },
   snowy: {
     label: 'Snowy',
-    top: '#9baec3', mid: '#c7d4df', horizon: '#e9eff4', below: '#c3ccd5',
-    glow: '#ffffff', glowAmt: 0.08, sunDir: [0.32, 0.52, -0.36], sunColor: '#f4f8ff', sunIntensity: 1.75,
-    hemiSky: '#e6f0fa', hemiGround: '#9aa6b4', hemiIntensity: 0.95,
-    exposure: 1.02, fog: '#d5dee6', fogNear: 45, fogFar: 700,
-    cloudColor: '#dde4ec', cloudOpacity: 0.95, cloudDensity: 0.95, clouds: true,
-    rain: 0, snow: 1, bloom: 0.16, envIntensity: 0.9, stars: 0, sunDisc: 1.2,
+    top: '#93a5b8', mid: '#b7c4cf', horizon: '#dfe6ec', below: '#c3ccd5',
+    glow: '#ffffff', glowAmt: 0.06, sunDir: [0.32, 0.52, -0.36], sunColor: '#f7f8ff', sunIntensity: 1.7,
+    hemiSky: '#d8e4f0', hemiGround: '#8f9aa8', hemiIntensity: 0.85,
+    exposure: 0.88, fog: '#cdd6de', fogNear: 45, fogFar: 1050,
+    cloudColor: '#e6ebf0', cloudShade: '#a5b1be', cloudCover: 0.9, clouds: true,
+    rain: 0, snow: 1, bloom: 0.08, envIntensity: 0.85, stars: 0, sunDisc: 0,
   },
   sunset: {
     label: 'Sunset',
-    top: '#26346e', mid: '#b06474', horizon: '#ffb56a', below: '#5a3a42',
-    glow: '#ffab45', glowAmt: 0.34, sunDir: [0.72, 0.15, -0.42], sunColor: '#ffb46e', sunIntensity: 3.4,
-    hemiSky: '#ffc7a6', hemiGround: '#3b2d32', hemiIntensity: 0.55,
-    exposure: 1.1, fog: '#e7a680', fogNear: 150, fogFar: 1600,
-    cloudColor: '#ffbe9e', cloudOpacity: 0.9, cloudDensity: 0.8, clouds: true,
-    rain: 0, snow: 0, bloom: 0.5, envIntensity: 1.05, stars: 0.12, sunDisc: 8.0,
+    top: '#2d3f6b', mid: '#a7788a', horizon: '#f2ab70', below: '#5a4342',
+    glow: '#ffa04a', glowAmt: 0.3, sunDir: [0.72, 0.17, -0.42], sunColor: '#ffae66', sunIntensity: 3.7,
+    hemiSky: '#bdb0bd', hemiGround: '#544a40', hemiIntensity: 0.8,
+    exposure: 0.95, fog: '#cfa596', fogNear: 170, fogFar: 3600,
+    cloudColor: '#ffc49a', cloudShade: '#6f5a78', cloudCover: 0.55, clouds: true,
+    rain: 0, snow: 0, bloom: 0.26, envIntensity: 0.95, stars: 0.05, sunDisc: 10.0,
   },
   evening: {
     label: 'Evening',
     top: '#040918', mid: '#101c3b', horizon: '#31416a', below: '#0a1020',
-    glow: '#8fb4ff', glowAmt: 0.12, sunDir: [-0.35, 0.42, 0.45], sunColor: '#9fbfff', sunIntensity: 0.72,
-    hemiSky: '#3f5686', hemiGround: '#0c1018', hemiIntensity: 0.42,
-    exposure: 1.06, fog: '#16213a', fogNear: 90, fogFar: 1250,
-    cloudColor: '#283553', cloudOpacity: 0.6, cloudDensity: 0.55, clouds: true,
-    rain: 0, snow: 0, bloom: 0.78, envIntensity: 1.35, stars: 1, sunDisc: 2.4,
+    glow: '#8fb4ff', glowAmt: 0.12, sunDir: [-0.35, 0.42, 0.45], sunColor: '#9fbfff', sunIntensity: 0.8,
+    hemiSky: '#566a94', hemiGround: '#1c2026', hemiIntensity: 0.95,
+    exposure: 1.2, fog: '#17223a', fogNear: 90, fogFar: 2100,
+    cloudColor: '#3d4d74', cloudShade: '#10182b', cloudCover: 0.42, clouds: true,
+    rain: 0, snow: 0, bloom: 0.5, envIntensity: 1.25, stars: 1, sunDisc: 2.4,
   },
 };
 
@@ -79,6 +80,11 @@ function skyMaterial() {
       uGlowAmt: { value: 0.2 },
       uDisc: { value: 5.0 },
       uStars: { value: 0.0 },
+      uTime: NATURE.uTime,
+      tNoise: { value: natureTextures().noise },
+      uCloudLit: { value: new THREE.Color('#ffffff') },
+      uCloudDark: { value: new THREE.Color('#8d9db0') },
+      uCover: { value: 0.45 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -97,7 +103,23 @@ function skyMaterial() {
       uniform float uGlowAmt;
       uniform float uDisc;
       uniform float uStars;
+      uniform float uTime;
+      uniform sampler2D tNoise;
+      uniform vec3 uCloudLit;
+      uniform vec3 uCloudDark;
+      uniform float uCover;
       varying vec3 vDir;
+
+      // cloud thickness on a flat layer overhead: big banks, then billows, then wisps
+      float cloudAt(vec2 p) {
+        vec2 drift = vec2(uTime * 0.00045, uTime * 0.0002);
+        vec2 w = texture2D(tNoise, p * 0.9 + drift).rg - 0.5;
+        float a = texture2D(tNoise, p * 0.31 + drift).r;
+        float b = texture2D(tNoise, p * 0.97 + w * 0.06 + drift * 1.6).g;
+        float c = texture2D(tNoise, p * 3.1 + w * 0.1 + drift * 2.4).r;
+        float d = texture2D(tNoise, p * 8.3 + drift * 3.0).b;
+        return a * 0.5 + b * 0.29 + c * 0.145 + d * 0.065;
+      }
 
       float hash(vec3 p) {
         p = fract(p * 0.3183099 + 0.1);
@@ -120,6 +142,21 @@ function skyMaterial() {
           float twinkle = 0.75 + 0.25 * sin(h * 400.0);
           col += vec3(0.85, 0.9, 1.0) * star * twinkle * uStars * 1.6;
         }
+        if (uCover > 0.001 && d.y > 0.008) {
+          vec2 p = d.xz / (d.y + 0.1) * 0.21;
+          float lo = mix(0.66, 0.3, uCover);
+          float n = cloudAt(p);
+          float body = smoothstep(lo, lo + mix(0.13, 0.26, uCover), n);
+          // thickness toward the sun decides how much light gets through
+          vec2 toSun = normalize(uSun.xz + 1e-4) * 0.032;
+          float ahead = cloudAt(p + toSun);
+          float lit = clamp(0.62 + (n - ahead) * 5.0 - (n - lo) * 1.1, 0.0, 1.0);
+          vec3 cc = mix(uCloudDark, uCloudLit, lit);
+          // thin edges near the sun glow
+          cc += uGlowColor * pow(sun, 14.0) * (1.0 - body) * 1.4;
+          float haze = smoothstep(0.008, 0.16, d.y);
+          col = mix(col, mix(uHorizon, cc, 0.35 + 0.65 * haze), body * haze * 0.96);
+        }
         col = mix(uBelow, col, smoothstep(-0.1, 0.02, d.y));
         gl_FragColor = vec4(col, 1.0);
       }
@@ -138,37 +175,8 @@ function applySky(mat, e) {
   u.uGlowAmt.value = e.glowAmt;
   u.uDisc.value = e.sunDisc;
   u.uStars.value = e.stars;
-}
-
-function buildClouds() {
-  const group = new THREE.Group();
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0xf3f7fb,
-    fog: false,
-    transparent: true,
-    opacity: 0.9,
-    depthWrite: false,
-  });
-  const geo = new THREE.IcosahedronGeometry(1, 3);
-  const clusters = [];
-  for (let i = 0; i < 24; i++) {
-    const angle = (i / 24) * Math.PI * 2 + Math.random() * 0.22;
-    const dist = 560 + Math.random() * 720;
-    const cluster = new THREE.Group();
-    const puffs = 5 + Math.floor(Math.random() * 5);
-    for (let j = 0; j < puffs; j++) {
-      const puff = new THREE.Mesh(geo, mat);
-      puff.position.set((Math.random() - 0.5) * 110, (Math.random() - 0.5) * 15, (Math.random() - 0.5) * 48);
-      const s = 16 + Math.random() * 23;
-      puff.scale.set(s * 1.5, s * 0.62, s);
-      cluster.add(puff);
-    }
-    cluster.position.set(Math.cos(angle) * dist, 150 + Math.random() * 170, Math.sin(angle) * dist);
-    cluster.rotation.y = Math.random() * Math.PI;
-    group.add(cluster);
-    clusters.push(cluster);
-  }
-  return { group, mat, clusters };
+  u.uCloudLit.value.set(e.cloudColor);
+  u.uCloudDark.value.set(e.cloudShade);
 }
 
 function snowSprite() {
@@ -297,7 +305,7 @@ export function createStage() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
 
@@ -318,10 +326,6 @@ export function createStage() {
   sky.frustumCulled = false;
   scene.add(sky);
 
-  const cloudData = buildClouds();
-  scene.add(cloudData.group);
-  const { group: clouds, mat: cloudMat, clusters: cloudClusters } = cloudData;
-
   const hemi = new THREE.HemisphereLight(0xd2e6f5, 0x2f3d24, 0.6);
   scene.add(hemi);
 
@@ -335,7 +339,8 @@ export function createStage() {
   sun.shadow.camera.top = 70;
   sun.shadow.camera.bottom = -70;
   sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.035;
+  sun.shadow.normalBias = 0.04;
+  sun.shadow.radius = 2.2;
   scene.add(sun);
   scene.add(sun.target);
 
@@ -358,24 +363,42 @@ export function createStage() {
   envGround.rotation.x = -Math.PI / 2;
   envGround.position.y = -6;
   envScene.add(envGround);
+  // a dark treeline round the horizon gives paint and glass something real to mirror
+  const envTrees = new THREE.Mesh(
+    new THREE.CylinderGeometry(90, 90, 17, 48, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x1c2618, side: THREE.BackSide }),
+  );
+  envTrees.position.y = -0.5;
+  envScene.add(envTrees);
+  // the road under the car
+  const envRoad = new THREE.Mesh(
+    new THREE.PlaneGeometry(22, 180),
+    new THREE.MeshBasicMaterial({ color: 0x2c2d2f }),
+  );
+  envRoad.rotation.x = -Math.PI / 2;
+  envRoad.position.y = -5.8;
+  envScene.add(envRoad);
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envTarget = null;
   const sunDir = SUN_DIR.clone();
 
   function refreshEnvironmentMap() {
-    const next = pmrem.fromScene(envScene, 0.03);
+    const next = pmrem.fromScene(envScene, 0.012);
     scene.environment = next.texture;
     if (envTarget) envTarget.dispose();
     envTarget = next;
   }
 
-  const composer = new EffectComposer(renderer);
+  // multisampled target: smooth edges on cars, fences and foliage
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
+    window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: 4 },
+  ));
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.42,
-    0.6,
-    1.0,
+    0.16,
+    0.5,
+    1.15,
   );
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
@@ -392,9 +415,9 @@ export function createStage() {
   window.addEventListener('resize', resizeTargets);
 
   const QUALITY = {
-    low: { pixelRatio: 0.7, shadows: false, shadowSize: 512, bloom: false, clouds: false },
-    medium: { pixelRatio: 1, shadows: true, shadowSize: 1024, bloom: false, clouds: true },
-    high: { pixelRatio: 'max', shadows: true, shadowSize: 2048, bloom: true, clouds: true },
+    low: { pixelRatio: 0.7, shadows: false, shadowSize: 512, bloom: false, clouds: true, samples: 0 },
+    medium: { pixelRatio: 1, shadows: true, shadowSize: 1024, bloom: false, clouds: true, samples: 2 },
+    high: { pixelRatio: 'max', shadows: true, shadowSize: 2048, bloom: true, clouds: true, samples: 4 },
   };
   let qualityKey = 'high';
   let envKey = 'sunny';
@@ -402,9 +425,7 @@ export function createStage() {
   function applyWeatherVisibility() {
     const q = QUALITY[qualityKey];
     const e = ENVIRONMENTS[envKey];
-    clouds.visible = q.clouds && e.cloudDensity > 0;
-    const shown = Math.ceil(cloudClusters.length * e.cloudDensity);
-    cloudClusters.forEach((c, i) => { c.visible = i < shown; });
+    skyMat.uniforms.uCover.value = q.clouds ? e.cloudCover : 0;
     weather.rain.visible = e.rain > 0;
     weather.snow.visible = e.snow > 0;
     bloom.strength = e.bloom;
@@ -419,6 +440,12 @@ export function createStage() {
     composer.setPixelRatio(ratio);
     resizeTargets();
     bloom.enabled = q.bloom;
+    for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+      if (rt.samples !== q.samples) {
+        rt.samples = q.samples;
+        rt.dispose();
+      }
+    }
     sun.castShadow = q.shadows;
     if (sun.shadow.mapSize.x !== q.shadowSize) {
       sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
@@ -438,6 +465,13 @@ export function createStage() {
 
     applySky(skyMat, e);
     applySky(envSkyMat, e);
+    envSkyMat.uniforms.uCover.value = e.cloudCover;
+    envTrees.material.color.set(name === 'snowy' ? '#8d99a4' : '#1c2618').multiplyScalar(e.stars > 0.5 ? 0.15 : 1);
+    envRoad.material.color.set(name === 'snowy' ? '#9aa4b0' : '#2f3032').multiplyScalar(e.stars > 0.5 ? 0.2 : 1);
+    NATURE.uSunDir.value.copy(sunDir);
+    NATURE.uSunCol.value.set(e.sunColor).multiplyScalar(e.sunIntensity * 0.32);
+    NATURE.uSnow.value = e.snow ? 1 : 0;
+    NATURE.uWet.value = e.rain ? 1 : 0;
     envSun.position.copy(sunDir).multiplyScalar(82);
     envSun.material.color.set(e.sunColor).multiplyScalar(e.stars > 0.5 ? 2.4 : 7.5);
     envGround.material.color.set(e.hemiGround).multiplyScalar(0.9);
@@ -456,8 +490,6 @@ export function createStage() {
     hemi.intensity = e.hemiIntensity;
     renderer.toneMappingExposure = e.exposure;
 
-    cloudMat.color.set(e.cloudColor);
-    cloudMat.opacity = e.cloudOpacity;
     weather.rainMat.opacity = 0.34;
     applyWeatherVisibility();
     return envKey;
@@ -470,6 +502,7 @@ export function createStage() {
   };
 
   const update = (dt) => {
+    NATURE.uTime.value += dt;
     weather.update(dt, camera.position);
   };
 
@@ -488,6 +521,7 @@ export function createStage() {
     setQuality,
     setEnvironment,
     getEnvironment: () => envKey,
+    getQuality: () => qualityKey,
     update,
     render: () => composer.render(),
   };

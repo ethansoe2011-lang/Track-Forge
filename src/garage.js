@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createCar, CAR_BODIES, RIM_STYLES, WING_STYLES, LIVERIES } from './car.js';
 
 /* Garage: pick a body, paint and parts, and look at the car on a turntable.
@@ -57,6 +56,31 @@ function disposeTree(root) {
       });
     }
   });
+}
+
+/* Light panels that show up as long clean highlights in the paint. */
+function studioLights() {
+  const env = new THREE.Scene();
+  env.background = new THREE.Color('#3a3f45');
+  const panel = (w, h, x, y, z, power) => {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(power, power, power), side: THREE.DoubleSide }),
+    );
+    m.position.set(x, y, z);
+    m.lookAt(0, 0, 0);
+    env.add(m);
+  };
+  panel(5, 15, 0, 9, 0, 7.5);
+  panel(11, 2, 9, 5, 4, 5);
+  panel(11, 2, -9, 5, 4, 4);
+  panel(12, 2.4, 0, 4.5, -11, 4.5);
+  panel(1.2, 7, 7, 3, -8, 5);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshBasicMaterial({ color: '#4a4d50' }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -1;
+  env.add(floor);
+  return env;
 }
 
 export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw = () => {} } = {}) {
@@ -159,7 +183,7 @@ export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw =
       const pct = Math.round(Math.min(1, Math.max(0.08, (v - 0.88) / 0.22)) * 100);
       return `<div class="stat-bar"><span>${label}</span><i><em style="width:${pct}%"></em></i><b>${Math.round(v * 100)}</b></div>`;
     };
-    statsEl.innerHTML = bar('POWER', spec.power || 1) + bar('TOP SPEED', spec.topSpeed || 1) + bar('GRIP', spec.grip || 1);
+    statsEl.innerHTML = bar('Power', spec.power || 1) + bar('Top speed', spec.topSpeed || 1) + bar('Grip', spec.grip || 1);
   }
 
   /* Apply a change; paint-only changes recolour the car in place instead of rebuilding it. */
@@ -191,70 +215,88 @@ export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw =
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.0;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0b0d10');
-    scene.fog = new THREE.Fog('#0b0d10', 14, 34);
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envScene = studioLights();
+    const envTex = pmrem.fromScene(envScene, 0.015).texture;
+    disposeTree(envScene);
     scene.environment = envTex;
+    scene.environmentIntensity = 0.95;
 
-    const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 100);
 
-    // floor with a soft spotlight pool and a turntable ring
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(30, 64),
-      new THREE.MeshStandardMaterial({ color: '#15181c', roughness: 0.42, metalness: 0.35 }),
+    // a photo studio: one floor that curves up into the back wall
+    const room = new THREE.Mesh(
+      new THREE.LatheGeometry([
+        new THREE.Vector2(0, 0), new THREE.Vector2(9, 0), new THREE.Vector2(11, 0.15), new THREE.Vector2(12.6, 0.8),
+        new THREE.Vector2(13.6, 2), new THREE.Vector2(14, 3.6), new THREE.Vector2(14, 12),
+      ], 72),
+      new THREE.ShaderMaterial({
+        side: THREE.DoubleSide,
+        vertexShader: `varying vec3 vP; void main() { vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+        fragmentShader: `
+          varying vec3 vP;
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+          void main() {
+            float r = length(vP.xz);
+            // the overhead panel lights the middle of the floor; the wall falls away to dark
+            float pool = exp(-r * r / 52.0);
+            float wall = smoothstep(9.0, 13.5, r);
+            vec3 c = mix(vec3(0.05, 0.053, 0.057), vec3(0.34, 0.345, 0.35), pool);
+            c = mix(c, vec3(0.085, 0.09, 0.096) * mix(1.5, 0.45, clamp(vP.y / 7.0, 0.0, 1.0)), wall);
+            // the grain stops the gradient from showing steps
+            c += (hash(gl_FragCoord.xy) - 0.5) * 0.006;
+            gl_FragColor = vec4(c, 1.0);
+            #include <colorspace_fragment>
+          }`,
+      }),
     );
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    scene.add(floor);
-    const table = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.4, 3.5, 0.08, 72),
-      new THREE.MeshStandardMaterial({ color: '#1d2126', roughness: 0.3, metalness: 0.6 }),
+    scene.add(room);
+    const shade = new THREE.Mesh(new THREE.CircleGeometry(9, 48), new THREE.ShadowMaterial({ opacity: 0.5 }));
+    shade.rotation.x = -Math.PI / 2;
+    shade.position.y = 0.004;
+    shade.receiveShadow = true;
+    scene.add(shade);
+    // soft dark patch where the body blocks the light from every side
+    const contact = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.1, 6),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: `varying vec2 vUv;
+          void main() {
+            vec2 q = abs(vUv - 0.5) * vec2(3.1, 6.0);
+            vec2 d = max(q - vec2(0.55, 1.75), 0.0);
+            gl_FragColor = vec4(0.0, 0.0, 0.0, 0.82 * (1.0 - smoothstep(0.0, 0.95, length(d))));
+          }`,
+      }),
     );
-    table.position.y = 0.04;
-    table.receiveShadow = true;
-    scene.add(table);
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(3.48, 0.025, 8, 96),
-      new THREE.MeshStandardMaterial({ color: '#ff5a1f', emissive: '#ff5a1f', emissiveIntensity: 2.2 }),
-    );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.085;
-    scene.add(ring);
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.y = 0.006;
 
-    // overhead light strips, like a studio ceiling
-    const stripMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#ffffff', emissiveIntensity: 1.6 });
-    for (const x of [-1.6, 0, 1.6]) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 6), stripMat);
-      strip.position.set(x, 6.2, 0);
-      scene.add(strip);
-    }
-
-    scene.add(new THREE.HemisphereLight('#cfd8e6', '#1a1c20', 0.55));
-    const key = new THREE.DirectionalLight('#ffffff', 2.2);
-    key.position.set(4, 8, 5);
+    const key = new THREE.DirectionalLight('#ffffff', 1.5);
+    key.position.set(2.5, 9, 3);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
-    key.shadow.camera.left = -5;
-    key.shadow.camera.right = 5;
-    key.shadow.camera.top = 5;
-    key.shadow.camera.bottom = -5;
-    key.shadow.bias = -0.0004;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.left = -4;
+    key.shadow.camera.right = 4;
+    key.shadow.camera.top = 4;
+    key.shadow.camera.bottom = -4;
+    key.shadow.radius = 5;
+    key.shadow.bias = -0.0003;
+    key.shadow.normalBias = 0.02;
     scene.add(key);
-    const rim = new THREE.DirectionalLight('#ffb27a', 1.1);
-    rim.position.set(-5, 3, -6);
-    scene.add(rim);
 
     const turn = new THREE.Group();
-    turn.position.y = 0.08;
+    turn.add(contact);
     scene.add(turn);
 
-    const state = { yaw: -0.65, spin: 0.18, drag: null, car: null, raf: 0, last: performance.now() };
+    const state = { yaw: -0.65, spin: 0.12, drag: null, car: null, raf: 0, last: performance.now() };
 
     function rebuild() {
       if (state.car) {
@@ -275,8 +317,10 @@ export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw =
       camera.aspect = w / h;
       // keep the car clear of the side panel on wide screens: aim to the right of it
       const wide = w > 900;
-      camera.position.set(7.4, 2.5, 7.0);
-      camera.lookAt(wide ? 1.25 : 0, 0.5, wide ? -1.3 : 0);
+      camera.position.set(6.6, 1.75, 6.3);
+      camera.lookAt(0, 0.62, 0);
+      if (wide) camera.setViewOffset(w, h, (336 - w * 0.06) / 2, -h * 0.05, w, h);
+      else camera.setViewOffset(w, h, 0, h * 0.2, w, h);
       camera.updateProjectionMatrix();
     }
 

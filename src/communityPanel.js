@@ -194,7 +194,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
         <b>${esc(t.name)}</b>
         <span class="by">by ${esc(t.author)} · ${ago(t.createdAt)}</span>
         <span class="tags"><i>${esc(SCENERY_NAMES[t.scenery] || t.scenery)}</i>${t.lapLen ? `<i>${(t.lapLen / 1000).toFixed(2)} km</i>` : ''}${items ? `<i>${esc(items)}</i>` : ''}</span>
-        <span class="track-best">${t.bestLap ? `<em>BEST</em> ${fmt(t.bestLap)} <small>${esc(t.bestDriver)}</small>` : '<em>NO TIMES YET</em>'}</span>
+        <span class="track-best">${t.bestLap ? `<em>Best</em> ${fmt(t.bestLap)} <small>${esc(t.bestDriver)}</small>` : '<em>No times yet</em>'}</span>
         <span class="track-runs">${t.runs} run${t.runs === 1 ? '' : 's'} · ${t.drivers} driver${t.drivers === 1 ? '' : 's'}</span>`;
       card.append(thumb, info);
       card.addEventListener('click', () => openTrack(t.id));
@@ -222,7 +222,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
     panel.hidden = false;
     listView.hidden = true;
     detailView.hidden = false;
-    eyebrowEl.textContent = 'COMMUNITY TRACK';
+    eyebrowEl.textContent = 'Community track';
     titleEl.textContent = 'Loading…';
     detailView.innerHTML = '<p class="form-msg">Loading track…</p>';
     const token = ++loadToken;
@@ -241,7 +241,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   function addBack() {
     const back = document.createElement('button');
     back.className = 'btn ghost small-btn detail-back';
-    back.textContent = '← All tracks';
+    back.textContent = 'All tracks';
     back.addEventListener('click', showList);
     detailView.prepend(back);
   }
@@ -278,22 +278,22 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
         </div>
       </div>
       <div class="stat-tiles">
-        <div><span>RUNS</span><b>${stats.runs}</b></div>
-        <div><span>DRIVERS</span><b>${stats.drivers}</b></div>
-        <div><span>LAP RECORD</span><b>${fmt(stats.bestLap)}</b><small>${esc(stats.bestDriver || '')}</small></div>
-        <div><span>AVERAGE BEST</span><b>${fmt(stats.avgBest)}</b></div>
-        <div><span>BEST 3-LAP RACE</span><b>${fmt(stats.bestRace)}</b></div>
-        <div><span>TOP SPEED</span><b>${stats.topSpeed ? `${stats.topSpeed}<small> km/h</small>` : '—'}</b></div>
+        <div><span>Runs</span><b>${stats.runs}</b></div>
+        <div><span>Drivers</span><b>${stats.drivers}</b></div>
+        <div><span>Lap record</span><b>${fmt(stats.bestLap)}</b><small>${esc(stats.bestDriver || '')}</small></div>
+        <div><span>Average best</span><b>${fmt(stats.avgBest)}</b></div>
+        <div><span>Best 3-lap race</span><b>${fmt(stats.bestRace)}</b></div>
+        <div><span>Top speed</span><b>${stats.topSpeed ? `${stats.topSpeed}<small> km/h</small>` : '—'}</b></div>
       </div>
-      <p class="eyebrow">BEST SECTORS · IDEAL LAP ${fmt(ideal)}</p>
+      <p class="eyebrow">Best sectors (ideal lap ${fmt(ideal)})</p>
       <div class="sector-tiles">
         ${[0, 1, 2].map((k) => `<div class="is-purple"><span>S${k + 1}</span><b>${stats.bestSectors[k] == null ? '--.---' : stats.bestSectors[k].toFixed(3)}</b></div>`).join('')}
       </div>
-      <p class="eyebrow">LEADERBOARD</p>
+      <p class="eyebrow">Leaderboard</p>
       ${leaderboard.length ? `<div class="board-wrap"><table class="leaderboard">
         <thead><tr><th>#</th><th>Driver</th><th>Car</th><th>Best lap</th><th>S1</th><th>S2</th><th>S3</th><th>Gap</th></tr></thead>
         <tbody>${rows}</tbody></table></div>` : '<p class="party-note">No times yet. Race it to set the first lap record.</p>'}
-      ${recent.length ? `<p class="eyebrow">RECENT RUNS</p><ul class="recent-runs">${recentRows}</ul>` : ''}
+      ${recent.length ? `<p class="eyebrow">Recent runs</p><ul class="recent-runs">${recentRows}</ul>` : ''}
       <p class="party-note">${esc(modeNote())}</p>`;
     addBack();
     detailView.querySelector('.race-btn').addEventListener('click', () => {
@@ -309,7 +309,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   function showList() {
     listView.hidden = false;
     detailView.hidden = true;
-    eyebrowEl.textContent = 'COMMUNITY';
+    eyebrowEl.textContent = '';
     titleEl.textContent = 'Community tracks';
     loadList();
   }
