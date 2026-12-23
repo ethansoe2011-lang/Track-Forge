@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { engineOf } from './engines.js';
 import { createCar, CAR_BODIES, RIM_STYLES, WING_STYLES, LIVERIES } from './car.js';
 
 /* Garage: pick a body, paint and parts, and look at the car on a turntable.
@@ -83,7 +84,7 @@ function studioLights() {
   return env;
 }
 
-export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw = () => {} } = {}) {
+export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw = () => {}, onListen = () => {} } = {}) {
   const $ = (id) => document.getElementById(id);
   const root = $('garage');
   const canvas = $('garageView');
@@ -127,7 +128,10 @@ export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw =
       const line = document.createElement('i');
       line.textContent = body.tagline || '';
       b.append(title, line);
-      b.addEventListener('click', () => set({ body: body.id }));
+      b.addEventListener('click', () => {
+        set({ body: body.id });
+        onListen(body.id);
+      });
       bodyList.appendChild(b);
     }
 
@@ -161,7 +165,7 @@ export function createGarage({ onChange = () => {}, onClose = () => {}, onDraw =
   function refreshPanel() {
     const body = CAR_BODIES.find((b) => b.id === cfg.body) || CAR_BODIES[0];
     nameEl.textContent = body.name;
-    tagEl.textContent = body.tagline || '';
+    tagEl.textContent = `${body.tagline}. ${engineOf(body.id).name}.`;
     bodyList.querySelectorAll('.body-card').forEach((b) => b.classList.toggle('is-active', b.dataset.id === cfg.body));
     paintsEl.querySelectorAll('button.swatch').forEach((b) => {
       b.classList.toggle('is-active', b.dataset.color.toLowerCase() === cfg.paint.toLowerCase());

@@ -13,7 +13,8 @@ import { community, savedDriverName, saveDriverName } from './community.js';
 import { createCommunityPanel } from './communityPanel.js';
 import { createShowcase } from './showcase.js';
 import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
-import { FinishShot, autopilot, shotLead } from './finish.js';
+import { FinishShot, autopilot, bendSpeed, holdRoad, shotLead } from './finish.js';
+import { gearAt, revsAt } from './engines.js';
 import { CarPhysics, DAMAGE_ZONES } from './physics.js';
 import { RivalField, DIFFICULTY } from './rivals.js';
 import { PartyManager } from './party.js';
@@ -1604,6 +1605,7 @@ function setupWorld() {
   race.lapColors = [];
   race.topSpeed = 0;
   race.gear = 0;
+  race.revs = 0;
 
   buildMinimap();
 
@@ -1630,6 +1632,7 @@ function setupWorld() {
 
 function teardown() {
   endShot();
+  race.loading = null;
   releaseParty();
   race.held = false;
   clearRemoteCars();
@@ -2030,6 +2033,7 @@ function startRace(fromParty = false) {
     return;
   }
   setupWorld();
+  loadWorld();
   race.mode = 'countdown';
   race.countdown = 3.6;
   race.stage = -1;
@@ -2044,7 +2048,7 @@ function startRace(fromParty = false) {
   if (garage.isOpen) garage.close(false);
   if (communityPanel.isOpen) communityPanel.close(false);
   communityPanel.closePost();
-  showToast('3', false, 900);
+  showToast('Loading track', true, 6000);
   startRaceAudio();
 
   if (!fromParty && party.isHost()) {
@@ -2063,10 +2067,22 @@ function startRace(fromParty = false) {
   }
 }
 
+/* The countdown waits until the graphics chip is ready for everything on the circuit. */
+async function loadWorld() {
+  const job = {};
+  race.loading = job;
+  const mine = () => race.loading === job;
+  try {
+    // a slow device starts anyway after a while
+    await Promise.race([stage.prepare(mine), new Promise((r) => { setTimeout(r, 6000); })]);
+  } catch { /* the shaders then compile when they are first used */ }
+  if (mine()) race.loading = null;
+}
+
 function startRaceAudio() {
   audio.stopRace();
   audio.setAmbience({ scenery, environment });
-  audio.startRace();
+  audio.startRace(carConfig.body);
   audio.setPaused(false);
 }
 
@@ -2664,7 +2680,9 @@ const garage = createGarage({
     syncBoardPaint();
     party.setPaint(paint);
   },
+  onListen: (body) => audio.preview(body),
   onClose: () => {
+    audio.stopPreview();
     homeEl.hidden = false;
     updateHomeCar();
     if (race.mode === 'home') enterShowcase();
@@ -2792,6 +2810,15 @@ function remoteCarConfig(state) {
   };
 }
 
+/* Another player's car joins in the middle of a race: it appears once its shaders are built. */
+function showWhenReady(car) {
+  const { group } = car;
+  group.visible = false;
+  stage.scene.add(group);
+  const show = () => { group.visible = true; };
+  stage.warm(group).then(show, show);
+}
+
 function handlePartyState(state) {
   if (!state || state.id === party.selfId) return;
   if (!race.track || !['countdown', 'race', 'done'].includes(race.mode)) return;
@@ -2809,7 +2836,7 @@ function handlePartyState(state) {
     car.setNight(isNightEnv(environment));
     car.group.position.set(state.x, state.y, state.z);
     car.group.quaternion.copy(q);
-    stage.scene.add(car.group);
+    showWhenReady(car);
     rc = {
       car,
       paint: paintHex,
@@ -2829,7 +2856,7 @@ function handlePartyState(state) {
     car.setHeadlights(lightsOn);
     car.group.position.copy(p);
     car.group.quaternion.copy(q0);
-    stage.scene.add(car.group);
+    showWhenReady(car);
     rc.car = car;
     rc.cfgKey = cfgKey;
     rc.paint = paintHex;
@@ -3011,7 +3038,7 @@ function handlePartyStart(payload) {
   draft = [];
   btnDrive.disabled = false;
   startRace(true);
-  showToast('Party race', true, 1300);
+  showToast('Party race', true, 6000);
 }
 
 /* ── Camera + visuals ────────────────────────────────────── */
@@ -3190,20 +3217,19 @@ function updateHud() {
 
   let gear = 'N';
   if (reversed) gear = 'R';
-  else if (kmh > 2) gear = String(Math.min(6, 1 + Math.floor(kmh / 62)));
+  else if (race.gear > 0) gear = String(race.gear);
   setText(gearEl, gear);
 
-  const band = 62;
-  const gearIndex = Math.min(5, Math.max(0, Math.floor(kmh / band)));
-  const within = (kmh - gearIndex * band) / band;
-  drawGauge(reversed ? Math.min(1, kmh / 60) : kmh > 2 ? clamp(within, 0.06, 1) : 0.06);
+  // the rev counter shows what you hear
+  const revs = Math.max(0.08, race.revs);
+  drawGauge(revs);
   drawMinimap();
   if (cameraMode === 'cockpit' && race.car) {
     race.car.updateCockpit({
       steer: phys.steer,
       kmh,
       gear,
-      rpm: reversed ? Math.min(1, kmh / 60) : kmh > 2 ? clamp(within, 0.08, 1) : 0.06,
+      rpm: revs,
       damage: collisionDamage ? phys.damage : 0,
       lights: headlights,
       pit: phys.inPit,
@@ -3289,6 +3315,23 @@ function updatePitHud() {
   }
 }
 
+/* Another car, as the player hears it: how far, on which side, and coming or going. */
+function hearCar(other, speed, now) {
+  const { phys } = race;
+  const p = other.car.group.position;
+  const dx = p.x - phys.pos.x;
+  const dz = p.z - phys.pos.z;
+  const d = Math.hypot(dx, dz);
+  const dt = (now - (other.heardAt || 0)) / 1000;
+  const away = dt > 0 && dt < 0.3 ? (d - other.heardD) / dt : 0;
+  other.away = (other.away || 0) + (away - (other.away || 0)) * 0.15;
+  other.heardAt = now;
+  other.heardD = d;
+  if (d > 90) return;
+  const side = (dx * Math.cos(phys.yaw) - dz * Math.sin(phys.yaw)) / Math.max(d, 1);
+  rivalSound.push({ key: other, body: other.car.bodyId, distance: d, speed: Math.abs(speed || 0), away: other.away, pan: clamp(side * 0.9, -1, 1) });
+}
+
 let soundClock = 0;
 function updateRaceAudio(input) {
   const phys = race.phys;
@@ -3296,11 +3339,10 @@ function updateRaceAudio(input) {
   const driving = race.mode === 'race' || race.mode === 'done';
   const kmh = phys.speed * 3.6;
   const reversed = phys.forwardSpeed < -0.5;
-  const gear = reversed || kmh < 2 ? 0 : Math.min(6, 1 + Math.floor(kmh / 62));
-  const within = clamp((kmh - (gear - 1) * 62) / 62, 0, 1);
-  const rpm = gear === 0 ? (reversed ? clamp(kmh / 40, 0.15, 0.7) : 0.15 + (input.throttle ? 0.1 : 0)) : 0.2 + within * 0.8;
+  const gear = reversed ? -1 : gearAt(kmh, race.gear);
   if (gear !== race.gear && gear > 0 && race.gear > 0) audio.shift(gear > race.gear);
   race.gear = gear;
+  race.revs = revsAt(kmh, gear, reversed ? 0 : input.throttle);
 
   // 30 changes a second are enough for the ear; the sound engine glides between them
   const now = performance.now();
@@ -3308,7 +3350,7 @@ function updateRaceAudio(input) {
     soundClock = now;
     audio.updateCar({
       speed: phys.speed,
-      rpm,
+      revs: race.revs,
       gear,
       throttle: driving ? input.throttle : (race.mode === 'countdown' ? input.throttle : 0),
       brake: input.brake,
@@ -3343,18 +3385,10 @@ function updateRaceAudio(input) {
 
   rivalSound.length = 0;
   if (race.rivals) {
-    const rx = Math.cos(phys.yaw);
-    const rz = -Math.sin(phys.yaw);
-    for (const rv of race.rivals.rivals) {
-      const p = rv.car.group.position;
-      const dx = p.x - phys.pos.x;
-      const dz = p.z - phys.pos.z;
-      const d = Math.hypot(dx, dz);
-      if (d > 90) continue;
-      rivalSound.push({ distance: d, speed: rv.speed || 0, pan: clamp(((dx * rx + dz * rz) / Math.max(d, 1)) * 0.9, -1, 1) });
-    }
-    rivalSound.sort((a, b) => a.distance - b.distance);
+    for (const rv of race.rivals.rivals) hearCar(rv, rv.speed, now);
   }
+  for (const rc of remoteCars.values()) if (rc.target) hearCar(rc, rc.target.speed, now);
+  rivalSound.sort((a, b) => a.distance - b.distance);
   audio.updateRivals(rivalSound.slice(0, 3));
 }
 
@@ -3365,15 +3399,18 @@ function afterLine(real) {
   const { phys, shot, track } = race;
   if (shot) {
     race.cruise = 24;
-    // over the line the car lifts off, so it can follow a bend at any speed
-    return autopilot(track, phys, shot.crossed ? 30 : 200, shot.lat);
+    // over the line the car slows down for the bend ahead
+    const target = shot.crossed ? Math.min(30, bendSpeed(track, phys.info.s)) : 200;
+    return autopilot(track, phys, target, shot.lat);
   }
   race.cruise = Math.max(0, (race.cruise ?? 24) - real * 3.2);
   const edge = (phys.info.lateral < 0 ? -1 : 1) * (track.halfWidth - 1.7);
-  return autopilot(track, phys, race.cruise, edge);
+  // in the pit lane the car stays in its lane: the pit wall is between it and the road
+  return autopilot(track, phys, Math.min(race.cruise, bendSpeed(track, phys.info.s)), phys.inPit ? phys.info.lateral : edge);
 }
 
 function update(real) {
+  if (race.loading) return;
   if (race.shot?.done) openResults();
   else if (race.shot?.lost) endShot();
   const { shot } = race;
@@ -3408,14 +3445,16 @@ function update(real) {
     race.phys.vel.set(0, 0, 0);
   } else if (race.mode === 'done') {
     race.phys.update(dt, input);
+    holdRoad(race.track, race.phys, dt);
     // brake hard once the picture is over, so a fast finish on a bend does not end in the wall
     if (!shot && race.phys.speed > 24) race.phys.vel.multiplyScalar(Math.exp(-2.4 * dt));
-    if (race.cruise <= 0 && race.phys.speed < 2) race.phys.vel.set(0, 0, 0);
+    if (race.cruise <= 0 && race.phys.speed < 4) race.phys.vel.multiplyScalar(Math.exp(-6 * dt));
   } else if (race.mode === 'race') {
     const toLine = race.track.length - race.distance;
     if (!shot && race.lap === race.laps && race.sector === 2 && !calmMotion?.matches
       && toLine < shotLead(race.phys)) startShot(toLine);
     race.phys.update(dt, input);
+    if (race.shot) holdRoad(race.track, race.phys, dt);
     race.lapClock += dt;
 
     const phys = race.phys;

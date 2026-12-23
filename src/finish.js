@@ -27,6 +27,39 @@ export function autopilot(track, phys, target, lat) {
   };
 }
 
+/* The most speed, in m/s, that the road ahead allows: bends count, with room to brake for them. */
+export function bendSpeed(track, s) {
+  let most = 200;
+  let a = track.frameAtS(s).r;
+  for (let d = 6; d <= 78; d += 6) {
+    const b = track.frameAtS(s + d).r;
+    const curve = Math.abs(Math.atan2(a.x * b.z - a.z * b.x, a.x * b.x + a.z * b.z)) / 6;
+    if (curve > 1e-4) most = Math.min(most, Math.sqrt(18 / curve + 2 * 26 * (d - 6)));
+    a = b;
+  }
+  return most;
+}
+
+/* A steadying hand while the game drives. A player can cross the line faster than the bend
+   behind it allows, so near the edge of the road the car stops moving outward. */
+export function holdRoad(track, phys, dt) {
+  if (phys.inPit || phys.servicing) return;
+  const { vel, info } = phys;
+  const side = info.lateral < 0 ? -1 : 1;
+  const out = (vel.x * info.rx + vel.z * info.rz) * side;
+  const room = track.halfWidth - 1.4 - Math.abs(info.lateral);
+  const most = Math.max(-5, room * 3.5);
+  if (out <= most) return;
+  const k = 1 - Math.exp(-45 * dt);
+  vel.x -= info.rx * side * (out - most) * k;
+  vel.z -= info.rz * side * (out - most) * k;
+  // the nose follows the way the car goes
+  if (phys.forwardSpeed > 4) {
+    const turn = Math.atan2(vel.x, vel.z) - phys.yaw;
+    phys.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * k;
+  }
+}
+
 /* How far before the line the shot starts, or 0 when the car is too slow for it. */
 export const shotLead = (phys) => (phys.forwardSpeed > 7 && !phys.air ? phys.forwardSpeed * LEAD : 0);
 

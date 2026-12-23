@@ -407,7 +407,9 @@ function mirrorView(ctx, mirror) {
       cam.lookAt(at);
       const auto = renderer.shadowMap.autoUpdate;
       renderer.shadowMap.autoUpdate = false;
-      group.visible = false;
+      // the car goes, its lamp stays: with another number of lights every shader is built again
+      const own = group.children.filter((o) => o.visible && !o.isLight);
+      for (const o of own) o.visible = false;
       const grass = scene.getObjectByName('grass');
       if (grass) grass.visible = false;
       renderer.setRenderTarget(target);
@@ -415,7 +417,7 @@ function mirrorView(ctx, mirror) {
       renderer.render(scene, cam);
       renderer.setRenderTarget(null);
       if (grass) grass.visible = true;
-      group.visible = true;
+      for (const o of own) o.visible = true;
       renderer.shadowMap.autoUpdate = auto;
     },
     hide() {

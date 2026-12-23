@@ -1,7 +1,10 @@
 // Procedural sound engine: every sound is synthesised live with Web Audio
-// (oscillators, looped noise buffers, filters, a wave shaper and a generated
-// reverb impulse). No audio files. The AudioContext is created lazily on the
+// (oscillators, looped noise buffers, filters and a generated reverb impulse;
+// the engines run as a small model in engineWorklet.js). No audio files. The AudioContext is created lazily on the
 // first unlock() so this module imports cleanly anywhere (SSR, Node, tests).
+
+import workletUrl from './engineWorklet.js?url&no-inline';
+import { ENGINES, engineOf, gearAt, revsAt } from './engines.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : d);
@@ -22,12 +25,13 @@ const LEVEL = {
   ui: 0.35,
   music: 0.5,     // countdown, chimes, fanfare
   sfx: 0.75,      // impacts, landings, boost pads
-  engine: 0.55,
+  engine: 0.36,
   tyres: 0.4,
   road: 0.16,
   wind: 0.2,
   ambience: 0.9,
-  rival: 0.16,    // per voice, at point-blank range
+  rival: 0.3,     // per voice, at point-blank range
+  preview: 0.75,  // the car in the garage
   reverb: 0.28,
 };
 
@@ -44,16 +48,6 @@ function glide(param, v, t, tc = 0.05) {
   if (prev !== undefined && Math.abs(prev - v) <= Math.max(1e-4, Math.abs(v) * 0.002)) return;
   lastTarget.set(param, v);
   param.setTargetAtTime(v, t, tc);
-}
-
-function makeDriveCurve(k = 3, n = 1024) {
-  const curve = new Float32Array(n);
-  const norm = Math.tanh(k);
-  for (let i = 0; i < n; i++) {
-    const x = (i / (n - 1)) * 2 - 1;
-    curve[i] = Math.tanh(k * x) / norm;
-  }
-  return curve;
 }
 
 export class GameAudio {
@@ -75,11 +69,10 @@ export class GameAudio {
 
     // per-frame car state
     this._lastT = 0;
-    this._prevThrottle = 0;
-    this._blip = 0;
-    this._cutUntil = 0;
-    this._overrun = 0;
-    this._lastRpm = 0.15;
+    this.body = 'gt';
+    this._revs = 0;
+    this._shiftT = -1;
+    this._blipT = -1;
     this._lastImpact = -1;
     this._lastImpactStrength = 0;
     this._lastLand = -1;
@@ -106,6 +99,10 @@ export class GameAudio {
       try { this.ctx = new AC(); } catch (e2) { this.ctx = null; return false; }
     }
     this._buildGraph();
+    // the engines run in the audio thread; where that is missing a simple tone stands in
+    this.engineReady = this.ctx.audioWorklet
+      ? this.ctx.audioWorklet.addModule(workletUrl).then(() => true, () => false)
+      : Promise.resolve(false);
     this._hookVisibility();
     if (this._raceWanted) this._buildRace();
     return true;
@@ -280,8 +277,6 @@ export class GameAudio {
       b[i] *= k;
       b[len - 1 - i] *= k;
     }
-
-    this.driveCurve = makeDriveCurve(2.6);
   }
 
   _makeImpulse(seconds, decay) {
@@ -392,6 +387,7 @@ export class GameAudio {
     }
     setTimeout(() => {
       for (const n of g.nodes) {
+        n.port?.postMessage({ stop: true });
         try { n.disconnect(); } catch (e) { /* ignore */ }
       }
       g.nodes.length = 0;
@@ -631,8 +627,10 @@ export class GameAudio {
 
   /* ── Race layers ───────────────────────────────────────── */
 
-  startRace() {
+  startRace(body = 'gt') {
     this._raceWanted = true;
+    this.body = body;
+    this.stopPreview();
     if (!this.ctx || this.race) return;
     this._buildRace();
   }
@@ -681,39 +679,11 @@ export class GameAudio {
     const brown = this._noiseSrc('brown');
 
     /* ── Engine ───── */
-    // engGain follows load/rpm every frame; engMix is the fixed mix level
+    // the sound itself comes from _addEngines, once the audio thread is ready
     const engMix = this._keep(g, this._gain(LEVEL.engine, g.out));
-    const engGain = this._keep(g, this._gain(0, engMix));
-    r.engGain = engGain;
-
-    const lp = this._keep(g, this._filter('lowpass', 800, 2.2, engGain));
-    const shaper = this._keep(g, ctx.createWaveShaper());
-    shaper.curve = this.driveCurve;
-    shaper.oversample = '2x';
-    shaper.connect(lp);
-    const drive = this._keep(g, this._gain(0.8, shaper));
-    // lumpy firing: amplitude modulated at half the fundamental
-    const am = this._keep(g, this._gain(0.72, drive));
-
-    const oscA = this._osc('sawtooth', 50);
-    const oscB = this._osc('square', 50);
-    const oscC = this._osc('sine', 25);
-    const oscD = this._osc('triangle', 100);
-    const gA = this._keep(g, this._gain(0.42, am));
-    const gB = this._keep(g, this._gain(0.16, am));
-    const gC = this._keep(g, this._gain(0.55, am));
-    const gD = this._keep(g, this._gain(0.12, am));
-    oscA.connect(gA); oscB.connect(gB); oscC.connect(gC); oscD.connect(gD);
-    [oscA, oscB, oscC, oscD].forEach((o) => this._startSrc(g, o));
-    const amLfo = this._lfo(g, 25, 0.28, am.gain);
-
-    // exhaust breath: bandpassed noise ahead of the lowpass
-    const exBp = this._keep(g, this._filter('bandpass', 300, 1.6));
-    const exG = this._keep(g, this._gain(0, lp));
-    white.connect(exBp);
-    exBp.connect(exG);
-
-    Object.assign(r, { lp, drive, oscA, oscB, oscC, oscD, amLfo, exBp, exG });
+    // the road and the walls answer a little
+    const engSend = this._keep(g, this._gain(0.1, this.raceVerb));
+    engMix.connect(engSend);
 
     /* ── Tyres ───── */
     const tyres = this._keep(g, this._gain(LEVEL.tyres, g.out));
@@ -781,15 +751,8 @@ export class GameAudio {
       const pan = this._panner(0);
       const vg = this._keep(g, this._gain(0, pan || g.out));
       if (pan) { this._keep(g, pan); pan.connect(g.out); }
-      const vlp = this._keep(g, this._filter('lowpass', 900, 1.5, vg));
-      const o1 = this._osc('sawtooth', 60);
-      const o2 = this._osc('sine', 30);
-      const o2g = this._keep(g, this._gain(0.7, vlp));
-      o1.connect(vlp);
-      o2.connect(o2g);
-      this._startSrc(g, o1);
-      this._startSrc(g, o2);
-      r.rivals.push({ gain: vg, pan, lp: vlp, o1, o2, detune: rand(0.94, 1.06) });
+      const lp = this._keep(g, this._filter('lowpass', 900, 0.7, vg));
+      r.rivals.push({ gain: vg, pan, lp, engine: null, key: null, body: null, gear: 0, speed: 0, load: 0 });
     }
 
     this._startSrc(g, white, true);
@@ -797,10 +760,67 @@ export class GameAudio {
 
     this.race = r;
     this._lastT = t;
-    this._overrun = 0;
-    this._blip = 0;
-    this._prevThrottle = 0;
+    this._revs = 0;
+    this._shiftT = -1;
+    this._blipT = -1;
     this._buildAmbience();
+
+    const { body } = this;
+    this.engineReady.then((ok) => {
+      if (this.race !== r) return;
+      r.engine = this._engine(g, engineOf(body), engMix, ok);
+      for (const v of r.rivals) {
+        v.engine = this._engine(g, ENGINES.gt, v.lp, ok);
+        v.engine.tune(this.ctx.currentTime, ENGINES.gt.idle, 0, false);
+      }
+    });
+  }
+
+  /* One running engine. tune() sets its speed in turns a minute and its load 0..1. */
+  _engine(g, spec, dest, worklet) {
+    const ctx = this.ctx;
+    let engine = spec;
+    if (worklet) {
+      const node = new AudioWorkletNode(ctx, 'engine', {
+        numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1], processorOptions: { engine: spec },
+      });
+      node.connect(dest);
+      this._keep(g, node);
+      const rpmP = node.parameters.get('rpm');
+      const loadP = node.parameters.get('load');
+      const onP = node.parameters.get('on');
+      return {
+        get spec() { return engine; },
+        rpm: rpmP,
+        load: loadP,
+        tune(t, rpm, load, on = true, tc = 0.02) {
+          glide(rpmP, rpm, t, tc);
+          glide(loadP, load, t, 0.03);
+          if (onP.value !== (on ? 1 : 0)) onP.value = on ? 1 : 0;
+        },
+        set(next) { engine = next; node.port.postMessage({ engine: next }); },
+        cut(seconds) { node.port.postMessage({ cut: seconds }); },
+      };
+    }
+    // no audio thread: the firing note and its half as plain tones
+    const vol = this._keep(g, this._gain(0, dest));
+    const lp = this._keep(g, this._filter('lowpass', 900, 1.5, vol));
+    const o1 = this._osc('sawtooth', 60, lp);
+    const o2 = this._osc('triangle', 30, lp);
+    this._startSrc(g, o1);
+    this._startSrc(g, o2);
+    return {
+      get spec() { return engine; },
+      tune(t, rpm, load, on = true, tc = 0.02) {
+        const f = (rpm / 120) * engine.fire.length;
+        glide(o1.frequency, f, t, tc);
+        glide(o2.frequency, f / 2, t, tc);
+        glide(lp.frequency, engine.dark + load * engine.bright * 0.6, t, 0.05);
+        glide(vol.gain, on ? 0.2 + load * 0.35 : 0, t, 0.05);
+      },
+      set(next) { engine = next; },
+      cut() {},
+    };
   }
 
   updateCar(state) {
@@ -819,41 +839,22 @@ export class GameAudio {
     const air = !!s.air;
     const off = !!s.offTrack && !air;
     const boost = !!s.boost;
-    let rpm = clamp(num(s.rpm, 0.15), 0, 1.1);
-
     /* engine */
-    if (air && throttle > 0) rpm = Math.max(rpm, Math.min(1, rpm + 0.35)); // free-rev in the air
-    if (gear === 0 && speed < 0.5) rpm = Math.max(0.15, throttle > 0 ? Math.max(rpm, 0.6) : rpm);
-    this._blip *= Math.exp(-dt / 0.12);
-    rpm = clamp(rpm + this._blip, 0.12, 1.05);
-    this._lastRpm = rpm;
-    const cut = t < this._cutUntil;
-    const load = cut ? 0.15 : throttle;
-
-    const gf = 1 - 0.035 * (clamp(gear, 1, 6) - 1);
-    const f = (40 + 185 * Math.pow(rpm, 1.15)) * gf;
-    const tc = cut ? 0.015 : 0.035;
-    glide(r.oscA.frequency, f, t, tc);
-    glide(r.oscB.frequency, f * 1.006, t, tc);
-    glide(r.oscC.frequency, f * 0.5, t, tc);
-    glide(r.oscD.frequency, f * 2.003, t, tc);
-    glide(r.amLfo.osc.frequency, f * 0.5, t, tc);
-    glide(r.exBp.frequency, f * 3.4, t, 0.05);
-
-    const cutoff = 320 + rpm * 1300 + load * (900 + rpm * 2800) + (boost ? 600 : 0);
-    glide(r.lp.frequency, cutoff, t, 0.06);
-    glide(r.drive.gain, 0.5 + load * 0.75 + rpm * 0.35, t, 0.06);
-    glide(r.engGain.gain, 0.2 + rpm * 0.14 + load * (0.16 + rpm * 0.14), t, cut ? 0.02 : 0.07);
-    glide(r.exG.gain, load * (0.05 + rpm * 0.12), t, 0.08);
-
-    // overrun crackle after lifting at high rpm
-    if (this._prevThrottle > 0 && throttle === 0 && rpm > 0.55 && speed > 8 && !air) this._overrun = 0.9;
-    if (throttle > 0) this._overrun = 0;
-    else this._overrun = Math.max(0, this._overrun - dt);
-    if (this._overrun > 0 && !this.paused && Math.random() < dt * (5 + 14 * this._overrun)) {
-      this._pop(t + rand(0, 0.02), Math.random() < 0.15);
+    if (r.engine) {
+      const { engine } = r;
+      const e = engine.spec;
+      let revs = clamp(num(s.revs), 0, 1);
+      const free = gear === 0 || air;
+      if (air && throttle > 0) revs = 1; // the wheels spin freely
+      // the engine speeds up by itself for a moment to match a lower gear
+      const blip = t - this._blipT < 0.11;
+      if (blip) revs = Math.min(1, revs + 0.12);
+      const shifting = t - this._shiftT < e.shift * 2;
+      const tau = shifting ? e.shift * 0.7 : free ? e.revs * (revs > this._revs ? 1 : 1.9) : 0.03;
+      this._revs += (revs - this._revs) * (1 - Math.exp(-dt / tau));
+      const rpm = Math.max(e.idle, this._revs * e.redline);
+      engine.tune(t, rpm, blip ? 0.6 : throttle);
     }
-    this._prevThrottle = throttle;
 
     /* tyres */
     const grip = !air && !off;
@@ -882,21 +883,50 @@ export class GameAudio {
   }
 
   shift(up) {
-    if (!this._ready() || !this.race) return;
+    const engine = this.race?.engine;
+    if (!this._ready() || !engine) return;
     const t = this.ctx.currentTime;
     if (up) {
-      this._cutUntil = t + 0.085;
-      if (this._lastRpm > 0.6 && Math.random() < 0.45) this._pop(t + 0.03, Math.random() < 0.4);
+      this._shiftT = t;
+      engine.cut(engine.spec.shift);
     } else {
-      this._blip = 0.18; // rev-match blip
+      this._blipT = t;
     }
   }
 
-  // exhaust pop / crackle
-  _pop(t, big) {
-    const d = this.race ? this.race.g.out : this.sfxBus;
-    this._noise({ t, f: rand(600, 2600), q: 1.1, dur: rand(0.02, 0.06), attack: 0.001, gain: rand(0.12, 0.3), dest: d });
-    if (big) this._tone({ t, f: rand(85, 110), f1: 45, dur: 0.08, attack: 0.001, gain: 0.3, dest: d });
+  /* The garage: two short blips of the throttle, so you hear which engine the car has. */
+  preview(body) {
+    if (!this._ready() || this.ctx.state !== 'running') return;
+    this.stopPreview();
+    const g = this._group(this.uiBus);
+    this.sample = g;
+    this.engineReady.then((ok) => {
+      if (this.sample !== g) return;
+      const e = engineOf(body);
+      const engine = this._engine(g, e, g.out, ok);
+      const t = this.ctx.currentTime + 0.03;
+      if (!ok) engine.tune(t, e.redline * 0.6, 0.6, true, 0.3);
+      else {
+        const at = (when, share, load, tau) => {
+          engine.rpm.setTargetAtTime(Math.max(e.idle, share * e.redline), t + when, tau);
+          engine.load.setTargetAtTime(load, t + when, 0.02);
+        };
+        engine.rpm.setValueAtTime(e.idle, t);
+        at(0.25, 0.66, 1, e.revs);
+        at(0.6, 0, 0, e.revs * 1.9);
+        at(1, 1, 1, e.revs * 1.3);
+        at(1.65, 0, 0, e.revs * 2.4);
+      }
+      g.out.gain.setTargetAtTime(LEVEL.preview, t, 0.05);
+      g.out.gain.setTargetAtTime(0, t + 2.7, 0.25);
+      this.sampleTimer = setTimeout(() => { if (this.sample === g) this.stopPreview(); }, 3900);
+    });
+  }
+
+  stopPreview() {
+    clearTimeout(this.sampleTimer);
+    if (this.sample) this._killGroup(this.sample, 0.12);
+    this.sample = null;
   }
 
   /* ── One-shot impacts ──────────────────────────────────── */
@@ -951,28 +981,49 @@ export class GameAudio {
 
   /* ── Rivals ────────────────────────────────────────────── */
 
+  /* list: { key, body, distance, speed, pan, away } of the nearest cars; away is how fast the
+     distance grows, in m/s. */
   updateRivals(list) {
     const r = this.race;
     if (!r || !this.ctx) return;
     const t = this.ctx.currentTime;
-    const arr = Array.isArray(list) ? list : [];
-    for (let i = 0; i < r.rivals.length; i++) {
-      const v = r.rivals[i];
-      const e = arr[i];
-      if (!e) {
-        glide(v.gain.gain, 0, t, 0.15);
-        continue;
+    const cars = (Array.isArray(list) ? list : []).slice(0, r.rivals.length);
+    // a car keeps its voice while it stays near
+    for (const v of r.rivals) {
+      if (v.key != null && !cars.some((c) => c.key === v.key)) {
+        v.key = null;
+        glide(v.gain.gain, 0, t, 0.1);
+        v.engine?.tune(t, v.engine.spec.idle, 0, false);
       }
-      const dist = Math.max(0, num(e.distance, 999));
-      const spd = Math.max(0, num(e.speed));
-      const near = clamp(1 - dist / 80, 0, 1);
-      const vol = LEVEL.rival * near * near * (0.55 + 0.45 * clamp(spd / 40, 0, 1));
-      glide(v.gain.gain, vol, t, 0.1);
-      const f = (48 + Math.min(spd, 95) * 1.6) * v.detune;
-      glide(v.o1.frequency, f, t, 0.12);
-      glide(v.o2.frequency, f * 0.5, t, 0.12);
-      glide(v.lp.frequency, 500 + near * 1500, t, 0.15);
-      if (v.pan) glide(v.pan.pan, clamp(num(e.pan), -1, 1), t, 0.08);
+    }
+    for (const c of cars) {
+      let v = r.rivals.find((x) => x.key === c.key);
+      if (!v) {
+        v = r.rivals.find((x) => x.key == null);
+        if (!v) continue;
+        v.key = c.key;
+        v.gear = 0;
+        v.speed = num(c.speed);
+      }
+      if (!v.engine) continue;
+      const e = engineOf(c.body);
+      if (v.engine.spec !== e) v.engine.set(e);
+      const dist = Math.max(0, num(c.distance, 999));
+      const spd = Math.max(0, num(c.speed));
+      const near = clamp(1 - dist / 90, 0, 1);
+      // nobody tells us where the pedal is, but a car that slows down is off the throttle
+      v.load += ((spd > v.speed - 0.02 ? 1 : 0.05) - v.load) * 0.35;
+      v.speed = spd;
+      const gear = gearAt(spd * 3.6, v.gear);
+      if (gear > v.gear && v.gear > 0) v.engine.cut(e.shift);
+      v.gear = gear;
+      // a car that comes closer sounds higher, one that drives away lower
+      const pitch = 343 / (343 + clamp(num(c.away), -90, 90));
+      const rpm = Math.max(e.idle, revsAt(spd * 3.6, gear, gear ? 1 : 0) * e.redline) * pitch;
+      v.engine.tune(t, rpm, gear ? v.load : 0, true, 0.04);
+      glide(v.gain.gain, LEVEL.rival * near * near, t, 0.1);
+      glide(v.lp.frequency, 700 + near * near * 9000, t, 0.15);
+      if (v.pan) glide(v.pan.pan, clamp(num(c.pan), -1, 1), t, 0.08);
     }
   }
 

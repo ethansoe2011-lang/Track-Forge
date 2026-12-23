@@ -650,10 +650,14 @@ export function createStage() {
     wide.target.updateMatrixWorld();
     wide.position.copy(centre).addScaledVector(sunDir, radius + 200);
     wide.shadow.needsUpdate = true;
-    const hidden = shade.movers().filter((o) => o?.visible);
-    for (const o of hidden) o.visible = false;
+    // only their shadows go: hiding a car hides its lamp too, and another number of lights
+    // makes three.js build every shader again
+    const muted = [];
+    for (const m of shade.movers()) {
+      m?.traverse((o) => { if (o.castShadow && !o.isLight) { o.castShadow = false; muted.push(o); } });
+    }
     post.rehearse();
-    for (const o of hidden) o.visible = true;
+    for (const o of muted) o.castShadow = true;
   }
 
   const update = (dt) => {
@@ -698,6 +702,21 @@ export function createStage() {
       return post.warm(object);
     },
     rehearse: () => post.rehearse(),
+    /* Get the whole world ready before the race: build every shader at once, then draw all of
+       it a single time out of sight. Otherwise the game stops for a moment each time a new
+       kind of object comes into view. */
+    async prepare(wanted) {
+      await this.warm(scene);
+      if (!wanted()) return;
+      const culled = [];
+      scene.traverse((o) => {
+        if (!o.frustumCulled) return;
+        o.frustumCulled = false;
+        culled.push(o);
+      });
+      post.rehearse();
+      for (const o of culled) o.frustumCulled = true;
+    },
     get drawScale() { return pace.scale; },
   };
 }
