@@ -936,3 +936,9 @@ input::placeholder { color: #7b8288; }
   .is-touch .laps { width: 156px; }
   .is-touch .damage-report, .is-touch #hud.is-cockpit .damage-report { left: 170px; max-width: calc(100vw - 440px); }
 }
+
+/* Very short screens: keep the lap panel clear of the steering buttons. */
+@media (max-height: 360px) {
+  .is-touch .stat, .is-touch .lights-btn { padding-top: 1px; padding-bottom: 1px; }
+  .is-touch .laps:has(#fpsRow:not([hidden])) .stat-best { display: none; }
+}

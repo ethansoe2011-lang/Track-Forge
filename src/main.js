@@ -74,6 +74,9 @@ const sectorFlashEl = $('sectorFlash');
 const lookBackEl = $('lookBack');
 const resCommunityEl = $('resCommunity');
 const soundSeg = $('soundSeg');
+const fpsSeg = $('fpsSeg');
+const fpsRow = $('fpsRow');
+const fpsValueEl = $('fpsValue');
 const volumeEl = $('volume');
 const volumeValEl = $('volumeVal');
 const scenerySeg = $('scenerySeg');
@@ -321,6 +324,36 @@ try {
   const v = parseFloat(localStorage.getItem('tf-volume'));
   if (Number.isFinite(v)) volume = clamp(v, 0, 1);
 } catch { /* noop */ }
+
+/* Frames per second in the race display. Counted over half a second, so the number is easy to read. */
+const fps = { on: false, frames: 0, since: 0, last: 0 };
+try { fps.on = localStorage.getItem('tf-fps') === 'on'; } catch { /* noop */ }
+
+function applyFps(on) {
+  fps.on = !!on;
+  fps.since = 0;
+  try { localStorage.setItem('tf-fps', fps.on ? 'on' : 'off'); } catch { /* noop */ }
+  fpsRow.hidden = !fps.on;
+  fpsSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', (b.dataset.fps === 'on') === fps.on);
+  });
+}
+
+function countFps(now) {
+  // start again after a pause or a hidden tab: that time is not slow drawing
+  if (!fps.since || now - fps.last > 1000) {
+    fps.since = now;
+    fps.frames = 0;
+  } else {
+    fps.frames++;
+    if (now - fps.since >= 500) {
+      setText(fpsValueEl, String(Math.round((fps.frames * 1000) / (now - fps.since))));
+      fps.since = now;
+      fps.frames = 0;
+    }
+  }
+  fps.last = now;
+}
 
 function applySound(on, vol = volume) {
   soundOn = !!on;
@@ -2285,6 +2318,9 @@ damageSeg.querySelectorAll('button').forEach((btn) => {
 soundSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applySound(btn.dataset.sound === 'on'));
 });
+fpsSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyFps(btn.dataset.fps === 'on'));
+});
 volumeEl.addEventListener('input', () => applySound(soundOn, Number(volumeEl.value) / 100));
 
 // a soft click for every menu button; drawing-board tools make their own sounds
@@ -3386,6 +3422,7 @@ function frame(now) {
     }
   } else {
     update(dt);
+    if (fps.on) countFps(now);
   }
 
   requestAnimationFrame(frame);
@@ -3403,6 +3440,7 @@ applyScenery(scenery);
 applyCollisionDamage(collisionDamage);
 applyHeadlights(headlights);
 applySound(soundOn, volume);
+applyFps(fps.on);
 syncBoardPaint();
 party.restoreSession();
 if (party.session) party.setPaint(paint);

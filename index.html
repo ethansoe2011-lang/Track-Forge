@@ -42,6 +42,15 @@
         </div>
 
         <div class="setting-group">
+          <p class="eyebrow">FPS counter</p>
+          <div class="seg" id="fpsSeg">
+            <button type="button" data-fps="on">On</button>
+            <button type="button" data-fps="off">Off</button>
+          </div>
+          <p class="hint">Shows the frames per second during a race.</p>
+        </div>
+
+        <div class="setting-group">
           <p class="eyebrow">Sound</p>
           <div class="seg" id="soundSeg">
             <button type="button" data-sound="on">On</button>
@@ -233,7 +242,7 @@
         <div class="big"><span>Lap</span><b><span id="lapNo">1</span> / 3</b></div>
       </div>
       <div class="stat stat-main"><span>Time</span><b id="lapTime">0:00.000</b></div>
-      <div class="stat"><span>Best</span><b id="bestTime">--:--.---</b></div>
+      <div class="stat stat-best"><span>Best</span><b id="bestTime">--:--.---</b></div>
       <div class="stat stat-last"><span>Last</span><b id="lastTime">--:--.---</b></div>
       <div class="sectors" id="sectors">
         <div class="sector"><span>S1</span><b>--.---</b></div>
@@ -242,6 +251,7 @@
       </div>
       <div class="stat"><span>Damage</span><b id="damagePct">0%</b></div>
       <div class="stat stat-cam"><span>Camera</span><b id="camMode">Chase</b></div>
+      <div class="stat" id="fpsRow" hidden><span>FPS</span><b id="fpsValue">--</b></div>
       <button id="btnLights" type="button" class="lights-btn" aria-pressed="false">Headlights <b>Off</b></button>
     </div>
     <div id="sectorFlash" class="sector-flash"></div>
