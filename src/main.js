@@ -81,6 +81,7 @@ const fpsCounter = $('fpsCounter');
 const fpsValueEl = $('fpsValue');
 const volumeEl = $('volume');
 const volumeValEl = $('volumeVal');
+const mixEls = [...document.querySelectorAll('[data-mix]')]; // engine, effects, music
 const scenerySeg = $('scenerySeg');
 const sceneryHint = $('sceneryHint');
 const lapStepper = $('lapStepper');
@@ -290,7 +291,7 @@ const isNightEnv = (name) => name === 'evening' || name === 'rainy' || name === 
 function applyQuality(name) {
   quality = stage.setQuality(name);
   if (race.track) race.track.setQuality(quality);
-  if (showcase.shown) enterShowcase();
+  getReadyAhead();
   try { localStorage.setItem('apex-quality', quality); } catch { /* noop */ }
   qualitySeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.q === quality);
@@ -334,6 +335,13 @@ try {
   const v = parseFloat(localStorage.getItem('tf-volume'));
   if (Number.isFinite(v)) volume = clamp(v, 0, 1);
 } catch { /* noop */ }
+const mix = { engine: 1, effects: 1, music: 1 };
+for (const kind of Object.keys(mix)) {
+  try {
+    const v = parseFloat(localStorage.getItem(`tf-volume-${kind}`));
+    if (Number.isFinite(v)) mix[kind] = clamp(v, 0, 1);
+  } catch { /* noop */ }
+}
 
 /* Frames per second in the race display. Counted over half a second, so the number is easy to read. */
 const fps = { on: false, frames: 0, since: 0, last: 0 };
@@ -380,6 +388,24 @@ function applySound(on, vol = volume) {
   volumeEl.value = String(Math.round(volume * 100));
   volumeValEl.textContent = String(Math.round(volume * 100));
   volumeEl.disabled = !soundOn;
+  for (const el of mixEls) el.disabled = !soundOn;
+}
+
+function applyMix(kind, v) {
+  mix[kind] = clamp(v, 0, 1);
+  try { localStorage.setItem(`tf-volume-${kind}`, String(mix[kind])); } catch { /* noop */ }
+  audio.setMix(kind, mix[kind]);
+  const el = mixEls.find((e) => e.dataset.mix === kind);
+  const shown = String(Math.round(mix[kind] * 100));
+  el.value = shown;
+  el.nextElementSibling.textContent = shown;
+}
+
+/* What the slider was set to, to hear when you let go of it. */
+function playMixSample(kind) {
+  if (kind === 'engine') audio.preview(carConfig.body);
+  else if (kind === 'music') audio.lap('lap');
+  else audio.ui('place');
 }
 
 function applyScenery(name, local = true) {
@@ -389,6 +415,7 @@ function applyScenery(name, local = true) {
     b.classList.toggle('is-active', b.dataset.scenery === scenery);
   });
   sceneryHint.textContent = SCENERY_NOTES[scenery];
+  getReadyAhead();
   audio.setAmbience({ scenery, environment });
   if (local) broadcastPartySettings();
 }
@@ -2174,6 +2201,24 @@ function enterShowcase() {
   }, 40);
 }
 
+/* The race uses the same shaders as the home scene. On the drawing board, build that scene out
+   of sight as soon as the player rests for a moment, so Drive starts quickly. */
+let aheadTimer = 0;
+function getReadyAhead() {
+  clearTimeout(aheadTimer);
+  if (race.mode === 'home' && showcase.shown) enterShowcase();
+  if (race.mode !== 'menu' || showcase.knows(scenery, quality)) return;
+  aheadTimer = setTimeout(() => {
+    if (race.mode !== 'menu') return;
+    if (drawing || performance.now() - lastTouch < 500) getReadyAhead();
+    else showcase.show({ scenery, environment, quality, paint, config: carConfig, night: isNightEnv(environment) });
+  }, 400);
+}
+let lastTouch = 0;
+for (const type of ['pointerdown', 'pointermove', 'keydown']) {
+  window.addEventListener(type, () => { lastTouch = performance.now(); }, { capture: true, passive: true });
+}
+
 /* Leave the home scene: keep it for a quick return, or free it before a race. */
 function leaveShowcase(free) {
   clearTimeout(showcaseTimer);
@@ -2236,8 +2281,10 @@ function goHome() {
 function openBoard() {
   keys.clear();
   teardown();
-  leaveShowcase(false);
+  // the home scene goes on getting ready behind the board
+  clearTimeout(showcaseTimer);
   race.mode = 'menu';
+  getReadyAhead();
   homeEl.hidden = true;
   settingsEl.hidden = true;
   partyPanel.hidden = true;
@@ -2428,6 +2475,10 @@ fpsSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applyFps(btn.dataset.fps === 'on'));
 });
 volumeEl.addEventListener('input', () => applySound(soundOn, Number(volumeEl.value) / 100));
+for (const el of mixEls) {
+  el.addEventListener('input', () => applyMix(el.dataset.mix, Number(el.value) / 100));
+  el.addEventListener('change', () => playMixSample(el.dataset.mix));
+}
 
 // a soft click for every menu button; drawing-board tools make their own sounds
 document.addEventListener('click', (e) => {
@@ -3575,7 +3626,7 @@ function frame(now) {
   } else if (race.mode === 'home' || race.mode === 'paused') {
     // the picture behind the pause menu stands still: a few frames a second keep it correct
     const skip = race.mode === 'paused' && idleFrames++ % 6 !== 0;
-    if ((race.track || showcase.shown) && !garage.isOpen && !skip) {
+    if ((race.track || showcase.ready) && !garage.isOpen && !skip) {
       showcase.update(dt);
       stage.update(dt);
       stage.render(race.mode === 'home');
@@ -3601,6 +3652,7 @@ applyCollisionDamage(collisionDamage);
 applyLaps(laps);
 applyHeadlights(headlights);
 applySound(soundOn, volume);
+for (const kind of Object.keys(mix)) applyMix(kind, mix[kind]);
 audio.prepare();
 applyFps(fps.on);
 syncBoardPaint();

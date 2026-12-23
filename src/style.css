@@ -181,15 +181,23 @@ kbd:last-of-type { margin-right: 5px; }
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 24px;
+  gap: clamp(8px, 2vh, 24px);
   width: min(380px, 100%);
-  padding: 22px;
+  max-height: 100%;
+  overflow-y: auto;
+  padding: clamp(14px, 2.4vh, 22px) 22px;
   background: var(--panel);
 }
+.settings > * { flex-shrink: 0; }
 .setting-group { display: flex; flex-direction: column; gap: 9px; width: 100%; }
 .settings .hint { min-height: 18px; }
+@media (max-height: 840px) {
+  .home-main:has(.settings:not([hidden])) .home-title { display: none; }
+}
 .slider-row { display: flex; align-items: center; gap: 14px; margin-top: 4px; font-size: 14px; color: var(--dim); }
-.slider-row input { flex: 1; accent-color: #fff; }
+.slider-row span { width: 52px; }
+.slider-row input { flex: 1; min-width: 0; accent-color: #fff; }
+.slider-row input:disabled { opacity: 0.4; }
 .slider-row b { width: 28px; text-align: right; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 
 .home-car {
@@ -871,8 +879,7 @@ input::placeholder { color: #7b8288; }
   .home-car { bottom: 14px; }
   .home-car b { font-size: 24px; }
   #home > .key-strip, .controls { display: none; }
-  .settings { max-height: 100%; overflow-y: auto; flex-shrink: 1; gap: 12px; padding: 14px; }
-  .settings > * { flex-shrink: 0; }
+  .settings { gap: 12px; padding: 14px; }
 
   .brand { width: 264px; height: 46px; }
   .brand .logo { font-size: 23px; }

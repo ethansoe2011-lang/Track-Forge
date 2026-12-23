@@ -660,6 +660,106 @@ export function createStage() {
     for (const o of muted) o.castShadow = true;
   }
 
+  /* three.js throws a shader away with the last object that uses it, and then has to build it
+     again for the next race. Count every shader as used once more, so it stays. */
+  const kept = new WeakSet();
+  let keptCount = 0;
+  function keepShaders() {
+    const { programs } = renderer.info;
+    if (programs.length === keptCount) return;
+    keptCount = programs.length;
+    for (const p of programs) {
+      if (kept.has(p)) continue;
+      kept.add(p);
+      p.usedTimes += 1;
+    }
+  }
+
+  const nextFrame = () => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); });
+  const SPARE_LAYER = 31;
+
+  /* Wait until the graphics chip has done all that it was given, and tell how long it took. */
+  async function chipDone() {
+    const gl = renderer.getContext();
+    const from = performance.now();
+    const mark = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    do await nextFrame();
+    while (mark && gl.getSyncParameter(mark, gl.SYNC_STATUS) !== gl.SIGNALED && performance.now() - from < 2000);
+    gl.deleteSync(mark);
+    return performance.now() - from;
+  }
+
+  /* The same as prepare(), for something in the scene, in steps so small that menus stay
+     smooth. onlyNew: draw just the things that needed a new shader. mirror: get it ready for
+     the car mirrors. Resolves to false when it is no longer wanted. */
+  async function prepareSlowly(object, wanted, { onlyNew = false, mirror = false } = {}) {
+    // one object for each way of drawing
+    const todo = new Map();
+    object.traverse((o) => {
+      const m = o.material;
+      if (!m || Array.isArray(m)) return;
+      const g = o.geometry?.attributes;
+      const key = `${m.uuid}:${!!o.isInstancedMesh}:${!!o.instanceColor}:${!!g?.color}:${!!g?.uv1}:${o.castShadow}:${o.customDepthMaterial?.uuid}`;
+      if (!todo.has(key)) todo.set(key, o);
+    });
+    let list = [...todo.values()];
+    const fresh = [];
+    let t = performance.now();
+    for (const o of list) {
+      if (performance.now() - t > 7) {
+        await nextFrame();
+        if (!wanted()) return false;
+        t = performance.now();
+      }
+      const before = renderer.info.programs.length;
+      for (const v of Object.values(o.material)) if (v?.isTexture && v.image) renderer.initTexture(v);
+      post.compile(o);
+      if (renderer.info.programs.length > before) fresh.push(o);
+    }
+    keepShaders();
+    // the graphics chip builds them side by side; wait without stopping anything
+    while (renderer.info.programs.some((p) => !p.isReady())) {
+      await nextFrame();
+      if (!wanted()) return false;
+    }
+    if (onlyNew) list = fresh;
+
+    // then draw each one once, out of sight
+    const lights = [];
+    scene.traverse((o) => { if (o.isLight) lights.push(o); });
+    t = performance.now();
+    let share = 6; // how many at a time; fewer on a chip that needs long for them
+    let left = share;
+    for (const o of list) {
+      if (left-- <= 0 || performance.now() - t > 7) {
+        share = await chipDone() > 45 ? Math.max(1, share >> 1) : Math.min(24, share * 2);
+        if (!wanted()) return false;
+        left = share - 1;
+        t = performance.now();
+      }
+      const mask = o.layers.mask;
+      const culled = o.frustumCulled;
+      const { visible } = o;
+      o.visible = true;
+      const eye = camera.layers.mask;
+      o.layers.set(SPARE_LAYER);
+      o.frustumCulled = false;
+      camera.layers.set(SPARE_LAYER);
+      for (const l of lights) l.layers.enable(SPARE_LAYER);
+      if (mirror) post.rehearseMirror();
+      else post.rehearse();
+      for (const l of lights) l.layers.disable(SPARE_LAYER);
+      camera.layers.mask = eye;
+      o.frustumCulled = culled;
+      o.visible = visible;
+      o.layers.mask = mask;
+    }
+    keepShaders();
+    shade.stale = true;
+    return true;
+  }
+
   const update = (dt) => {
     NATURE.uTime.value += dt;
     weather.update(dt, camera.position);
@@ -690,7 +790,10 @@ export function createStage() {
       else pace.last = 0;
       if (shade.stale && shade.area && wide.visible) drawWideShade();
       post.render();
+      keepShaders();
     },
+    keepShaders,
+    prepareSlowly,
     /* Compile the shaders and send the pictures of something that is not on screen yet,
        so its first frame does not make the game stop. */
     warm(object) {
@@ -707,6 +810,7 @@ export function createStage() {
        kind of object comes into view. */
     async prepare(wanted, also) {
       await this.warm(scene);
+      keepShaders();
       if (!wanted()) return;
       const culled = [];
       scene.traverse((o) => {

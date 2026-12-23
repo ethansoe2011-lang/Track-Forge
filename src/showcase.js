@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createTrack } from './track.js';
-import { createCar } from './car.js';
+import { createCar, CAR_BODIES } from './car.js';
 
 /* The scene behind the home menu: the player's own car parked on a small
    circuit, filmed by a slow camera that cuts between a few fixed shots. */
@@ -20,6 +20,11 @@ const SHOTS = [
 ];
 const SHOT_TIME = 11;
 const FADE = 0.55;
+
+const lookOf = (scenery, quality) => `${scenery}:${quality}`;
+
+// a short pause, so the preparation never takes two frames in a row
+const rest = () => new Promise((r) => { setTimeout(r, 60); });
 
 function freeTree(root) {
   root.traverse((o) => {
@@ -42,6 +47,9 @@ export function createShowcase(stage, cover) {
   let shown = false;
   let key = { scenery: '', car: '' };
   let clock = 0;
+  let ready = false; // the scene may be drawn
+  let job = null;    // the preparation that runs now
+  const known = new Set(); // what the graphics chip already has, so nothing is done twice
 
   const setCover = (v) => { cover.style.opacity = String(v); };
 
@@ -62,7 +70,8 @@ export function createShowcase(stage, cover) {
   function show({ scenery, environment, quality, paint, config, night }) {
     if (key.scenery !== scenery || !track) {
       dropTrack();
-      track = createTrack(LOOP, 6.4, { scenery });
+      // the ramp and the boost pad are there to get them ready for a race, far from the camera
+      track = createTrack(LOOP, 6.4, { scenery, jumps: [0.5], boosts: [0.4] });
       group.add(track.group);
       key.scenery = scenery;
       // a sample on the start straight, a few metres before the line
@@ -78,8 +87,11 @@ export function createShowcase(stage, cover) {
     if (key.car !== carKey || !car) {
       dropCar();
       car = createCar(paint, config);
+      // as many lights as in a race, so both use the same shaders
+      car.addLampLights();
       group.add(car.group);
       key.car = carKey;
+      key.body = config.body;
     }
     car.setNight(night);
     const right = at.crossVectors(up, frame.t).normalize();
@@ -98,6 +110,65 @@ export function createShowcase(stage, cover) {
     const { centre, radius } = track.area;
     stage.setBounce(0);
     stage.setShadeArea(centre, radius, () => [car?.group]);
+    prepare(lookOf(scenery, quality), environment);
+  }
+
+  /* While the player reads the menu or draws: get the graphics chip ready, first for this
+     scene, then for the rest of a race. */
+  async function prepare(look, environment) {
+    const now = [look, environment, key.car].join();
+    if (job?.now === now) return; // done, or on its way
+    const mine = { now };
+    job = mine;
+    const wanted = () => job === mine;
+    ready = false;
+    if (!await stage.prepareSlowly(stage.scene, wanted)) return;
+    ready = true;
+    clock = 0;
+    // the mirrors in the car
+    if (!known.has(`${look}:mirror`)) {
+      if (!await stage.prepareSlowly(stage.scene, wanted, { mirror: true })) return;
+      known.add(`${look}:mirror`);
+    }
+    // ways of drawing that only some circuits have
+    if (!known.has(`${look}:parts`)) {
+      const parts = new THREE.Group();
+      const box = new THREE.BoxGeometry(1, 1, 1);
+      const many = new THREE.InstancedMesh(box, new THREE.MeshStandardMaterial(), 1);
+      many.setColorAt(0, new THREE.Color(0xffffff));
+      parts.add(new THREE.Mesh(box, new THREE.MeshStandardMaterial()), many);
+      for (const m of parts.children) m.castShadow = m.receiveShadow = true;
+      parts.position.y = -400;
+      group.add(parts);
+      parts.updateMatrixWorld(true);
+      const done = await stage.prepareSlowly(parts, wanted);
+      group.remove(parts);
+      freeTree(parts);
+      if (!done) return;
+      known.add(`${look}:parts`);
+    }
+    // the other cars, and the cabin of this one, under the ground where no camera looks
+    for (const body of [key.body, ...CAR_BODIES.map((b) => b.id).filter((id) => id !== key.body)]) {
+      const own = body === key.body;
+      const name = `${look}:${body}${own ? ':cabin' : ''}`;
+      if (known.has(name)) continue;
+      await rest();
+      if (!wanted()) return;
+      const extra = createCar('#808488', { body });
+      extra.group.position.set(0, -400, 0);
+      if (own) {
+        extra.prepareCockpit();
+        extra.setCockpit(true);
+      }
+      group.add(extra.group);
+      extra.group.updateMatrixWorld(true);
+      const done = await stage.prepareSlowly(extra.group, wanted, { onlyNew: !own });
+      group.remove(extra.group);
+      freeTree(extra.group);
+      if (!done) return;
+      known.add(name);
+    }
+    known.add(look);
   }
 
   function hide() {
@@ -109,6 +180,8 @@ export function createShowcase(stage, cover) {
   }
 
   function dispose() {
+    job = null;
+    ready = false;
     hide();
     dropCar();
     dropTrack();
@@ -116,7 +189,7 @@ export function createShowcase(stage, cover) {
   }
 
   function update(dt) {
-    if (!shown) return;
+    if (!shown || !ready) return;
     clock += dt;
     const n = still ? 0 : Math.floor(clock / SHOT_TIME) % SHOTS.length;
     const t = still ? 0 : clock % SHOT_TIME;
@@ -143,5 +216,5 @@ export function createShowcase(stage, cover) {
     setCover(still ? Math.max(0, 1 - clock / FADE) : Math.max(0, 1 - t / FADE, 1 - (SHOT_TIME - t) / FADE));
   }
 
-  return { show, hide, dispose, update, get shown() { return shown; } };
+  return { knows: (scenery, quality) => known.has(lookOf(scenery, quality)), show, hide, dispose, update, get shown() { return shown; }, get ready() { return ready; } };
 }

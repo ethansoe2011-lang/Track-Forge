@@ -55,6 +55,8 @@ export class GameAudio {
     this.ctx = null;
     this.enabled = true;
     this.volume = LEVEL.master;
+    this.mix = { engine: 1, effects: 1, music: 1 }; // the player's own balance
+    this.faders = { engine: [], effects: [], music: [] };
     this.paused = false;
     this.lookBack = false;
     this.scenery = 'normal';
@@ -134,6 +136,25 @@ export class GameAudio {
   setVolume(v) {
     this.volume = clamp(num(v, LEVEL.master), 0, 1);
     if (this.ctx) this._applyMaster();
+  }
+
+  /* kind: 'engine', 'effects' or 'music'; v: 0..1, where 1 is the normal mix. */
+  setMix(kind, v) {
+    if (!(kind in this.mix)) return;
+    this.mix[kind] = clamp(num(v, 1), 0, 1);
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    for (const f of this.faders[kind]) {
+      f.gain.cancelScheduledValues(t);
+      f.gain.setTargetAtTime(this.mix[kind] ** 2, t, 0.04);
+    }
+  }
+
+  // everything of one kind goes to `dest` through one of these
+  _fader(kind, dest) {
+    const f = this._gain(this.mix[kind] ** 2, dest);
+    this.faders[kind].push(f);
+    return f;
   }
 
   _applyMaster() {
@@ -220,14 +241,17 @@ export class GameAudio {
     // UI and music are never ducked by the pause menu
     this.uiBus = ctx.createGain();
     this.uiBus.gain.setValueAtTime(LEVEL.ui, t);
-    this.uiBus.connect(this.master);
+    this.uiBus.connect(this._fader('effects', this.master));
+    this.uiVerb = this._gain(LEVEL.music, this._fader('effects', this.verbIn));
+    // the engine you hear in the garage
+    this.garageBus = this._gain(LEVEL.ui, this._fader('engine', this.master));
 
     this.musicBus = ctx.createGain();
     this.musicBus.gain.setValueAtTime(LEVEL.music, t);
-    this.musicBus.connect(this.master);
+    this.musicBus.connect(this._fader('music', this.master));
     this.musicVerb = ctx.createGain();
     this.musicVerb.gain.setValueAtTime(LEVEL.music, t);
-    this.musicVerb.connect(this.verbIn);
+    this.musicVerb.connect(this._fader('music', this.verbIn));
 
     // race bus: everything in-world, ducked while paused, filtered on look-back
     this.lookFilter = ctx.createBiquadFilter();
@@ -243,9 +267,14 @@ export class GameAudio {
     this.raceVerb.gain.setValueAtTime(this.paused ? 0 : 1, t);
     this.raceVerb.connect(this.verbIn);
 
+    this.engineBus = this._fader('engine', this.raceBus);
+    this.engineVerb = this._fader('engine', this.raceVerb);
+    this.worldBus = this._fader('effects', this.raceBus);
+    this.worldVerb = this._fader('effects', this.raceVerb);
+
     this.sfxBus = ctx.createGain();
     this.sfxBus.gain.setValueAtTime(LEVEL.sfx, t);
-    this.sfxBus.connect(this.raceBus);
+    this.sfxBus.connect(this.worldBus);
 
     // shared noise buffers (looped with random offsets so repeats don't line up)
     const sr = ctx.sampleRate || 44100;
@@ -466,9 +495,10 @@ export class GameAudio {
 
   // soft bell: a few inharmonic sine partials with faster-decaying highs
   _bell(f, t, gain = 0.2, dur = 0.9, dest = this.musicBus) {
+    const sendDest = dest === this.uiBus ? this.uiVerb : this.musicVerb;
     const parts = [[1, 1, 1], [2.0, 0.35, 0.55], [3.01, 0.14, 0.35], [4.2, 0.06, 0.25]];
     for (const [mul, amp, len] of parts) {
-      this._tone({ t, f: f * mul, dur: dur * len, attack: 0.003, gain: gain * amp, dest, send: 0.6, sendDest: this.musicVerb });
+      this._tone({ t, f: f * mul, dur: dur * len, attack: 0.003, gain: gain * amp, dest, send: 0.6, sendDest });
     }
   }
 
@@ -640,6 +670,7 @@ export class GameAudio {
     if (!this.ctx) return;
     if (this.race) {
       this._killGroup(this.race.g, 0.45);
+      this._killGroup(this.race.eg, 0.45);
       this.race = null;
     }
     if (this.amb) {
@@ -670,9 +701,10 @@ export class GameAudio {
   _buildRace() {
     const ctx = this.ctx;
     const t = ctx.currentTime;
-    const g = this._group(this.raceBus);
-    g.out.gain.setTargetAtTime(1, t, 0.15);
-    const r = { g };
+    const g = this._group(this.worldBus);
+    const eg = this._group(this.engineBus); // all engines, yours and the others
+    for (const x of [g, eg]) x.out.gain.setTargetAtTime(1, t, 0.15);
+    const r = { g, eg };
 
     // shared noise sources for this race (filters branch off them)
     const white = this._noiseSrc('white');
@@ -680,9 +712,9 @@ export class GameAudio {
 
     /* ── Engine ───── */
     // the sound itself comes from _addEngines, once the audio thread is ready
-    const engMix = this._keep(g, this._gain(LEVEL.engine, g.out));
+    const engMix = this._keep(eg, this._gain(LEVEL.engine, eg.out));
     // the road and the walls answer a little
-    const engSend = this._keep(g, this._gain(0.1, this.raceVerb));
+    const engSend = this._keep(eg, this._gain(0.1, this.engineVerb));
     engMix.connect(engSend);
 
     /* ── Tyres ───── */
@@ -749,9 +781,9 @@ export class GameAudio {
     r.rivals = [];
     for (let i = 0; i < 3; i++) {
       const pan = this._panner(0);
-      const vg = this._keep(g, this._gain(0, pan || g.out));
-      if (pan) { this._keep(g, pan); pan.connect(g.out); }
-      const lp = this._keep(g, this._filter('lowpass', 900, 0.7, vg));
+      const vg = this._keep(eg, this._gain(0, pan || eg.out));
+      if (pan) { this._keep(eg, pan); pan.connect(eg.out); }
+      const lp = this._keep(eg, this._filter('lowpass', 900, 0.7, vg));
       r.rivals.push({ gain: vg, pan, lp, engine: null, key: null, body: null, gear: 0, speed: 0, load: 0 });
     }
 
@@ -768,9 +800,9 @@ export class GameAudio {
     const { body } = this;
     this.engineReady.then((ok) => {
       if (this.race !== r) return;
-      r.engine = this._engine(g, engineOf(body), engMix, ok);
+      r.engine = this._engine(eg, engineOf(body), engMix, ok);
       for (const v of r.rivals) {
-        v.engine = this._engine(g, ENGINES.gt, v.lp, ok);
+        v.engine = this._engine(eg, ENGINES.gt, v.lp, ok);
         v.engine.tune(this.ctx.currentTime, ENGINES.gt.idle, 0, false);
       }
     });
@@ -898,7 +930,7 @@ export class GameAudio {
   preview(body) {
     if (!this._ready() || this.ctx.state !== 'running') return;
     this.stopPreview();
-    const g = this._group(this.uiBus);
+    const g = this._group(this.garageBus);
     this.sample = g;
     this.engineReady.then((ok) => {
       if (this.sample !== g) return;
@@ -940,7 +972,7 @@ export class GameAudio {
     this._lastImpact = t;
     this._lastImpactStrength = s;
     const d = this.sfxBus;
-    const v = this.raceVerb;
+    const v = this.worldVerb;
     this._tone({ t, f: rand(85, 105) + 70 * s, f1: 38, glide: 0.15 + 0.12 * s, dur: 0.25 + 0.3 * s, attack: 0.002, gain: 0.25 + 0.6 * s, dest: d });
     this._noise({ t, f: rand(900, 1500) + s * 1600, q: 0.9, dur: 0.07 + 0.3 * s, attack: 0.002, gain: 0.1 + 0.5 * s, dest: d, send: 0.3, sendDest: v });
     this._noise({ t, kind: 'brown', filter: 'lowpass', f: 400, dur: 0.12 + 0.2 * s, attack: 0.002, gain: 0.2 + 0.3 * s, dest: d });
@@ -974,8 +1006,8 @@ export class GameAudio {
     if (!this._ready()) return;
     const t = this.ctx.currentTime;
     const d = this.sfxBus;
-    this._noise({ t, f: 400, f1: 3200, glide: 0.55, q: 1.5, dur: 0.75, attack: 0.25, gain: 0.35, dest: d, send: 0.4, sendDest: this.raceVerb });
-    this._tone({ t, f: 220, f1: 880, glide: 0.45, dur: 0.55, attack: 0.08, gain: 0.07, dest: d, send: 0.4, sendDest: this.raceVerb });
+    this._noise({ t, f: 400, f1: 3200, glide: 0.55, q: 1.5, dur: 0.75, attack: 0.25, gain: 0.35, dest: d, send: 0.4, sendDest: this.worldVerb });
+    this._tone({ t, f: 220, f1: 880, glide: 0.45, dur: 0.55, attack: 0.08, gain: 0.07, dest: d, send: 0.4, sendDest: this.worldVerb });
     this._tone({ t: t + 0.04, type: 'triangle', f: 330, f1: 1320, glide: 0.45, dur: 0.5, attack: 0.08, gain: 0.04, dest: d });
   }
 
@@ -1067,7 +1099,7 @@ export class GameAudio {
       for (let i = 0; i < n; i++) {
         const st = t + rand(0.1, 0.9);
         const f0 = rand(1800, 2600);
-        this._tone({ t: st, f: f0, f1: f0 * rand(1.15, 1.35), glide: 0.25, dur: rand(0.35, 0.7), attack: 0.05, gain: 0.012 * s, dest: a.g.out, pan: rand(-0.8, 0.8), send: 0.7, sendDest: this.raceVerb });
+        this._tone({ t: st, f: f0, f1: f0 * rand(1.15, 1.35), glide: 0.25, dur: rand(0.35, 0.7), attack: 0.05, gain: 0.012 * s, dest: a.g.out, pan: rand(-0.8, 0.8), send: 0.7, sendDest: this.worldVerb });
       }
     }
   }
@@ -1081,7 +1113,7 @@ export class GameAudio {
     const t = ctx.currentTime;
     const sc = this.scenery;
     const env = this.environment;
-    const g = this._group(this.raceBus, this.raceVerb, 0.35);
+    const g = this._group(this.worldBus, this.worldVerb, 0.35);
     g.out.gain.setTargetAtTime(LEVEL.ambience, t, 0.5);
     const a = { g, crowd: null, birds: false, nextBird: t + rand(2, 5), nextSwell: t + rand(4, 9) };
 
@@ -1201,7 +1233,7 @@ export class GameAudio {
       const f0 = base * rand(0.95, 1.05);
       const f1 = kind === 'up' ? f0 * 1.35 : kind === 'down' ? f0 * 0.72 : f0 * 1.12;
       const dur = kind === 'trill' ? 0.045 : rand(0.07, 0.11);
-      this._tone({ t: st, f: f0, f1, glide: dur * 0.8, dur, attack: 0.006, gain: 0.02, dest, pan, send: 0.8, sendDest: this.raceVerb });
+      this._tone({ t: st, f: f0, f1, glide: dur * 0.8, dur, attack: 0.006, gain: 0.02, dest, pan, send: 0.8, sendDest: this.worldVerb });
       st += dur + (kind === 'trill' ? 0.02 : rand(0.05, 0.12));
     }
   }

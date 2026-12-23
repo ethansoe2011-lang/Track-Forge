@@ -15,6 +15,7 @@ const pass = (fragmentShader, uniforms, extra = {}) => new THREE.ShaderMaterial(
 
 export function createPost(renderer, scene, camera) {
   const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, stencilBuffer: false });
+  const small = new THREE.WebGLRenderTarget(32, 8, { type: THREE.HalfFloatType });
   const mips = Array.from({ length: LEVELS }, () => new THREE.WebGLRenderTarget(2, 2, {
     type: THREE.HalfFloatType, depthBuffer: false,
   }));
@@ -103,9 +104,20 @@ export function createPost(renderer, scene, camera) {
       renderer.setRenderTarget(null);
       await done;
     },
+    compile(object) {
+      renderer.setRenderTarget(target);
+      renderer.compile(object, camera, scene);
+      renderer.setRenderTarget(null);
+    },
     // one frame that never reaches the screen
     rehearse() {
       renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+    },
+    // the same for the car mirrors, which have a plainer kind of picture
+    rehearseMirror() {
+      renderer.setRenderTarget(small);
       renderer.render(scene, camera);
       renderer.setRenderTarget(null);
     },
