@@ -4,6 +4,54 @@ import { NATURE, natureTextures } from './nature.js';
 
 export const SUN_DIR = new THREE.Vector3(0.5, 0.62, -0.42).normalize();
 
+const UP = new THREE.Vector3(0, 1, 0);
+const NEAR_SHADE = 62;  // metres from the middle to the side of the sharp shadow square
+const SUN_FAR = 380;    // metres from that middle to the sun's camera
+
+/* When a scene has two directional lights with shadows, the second one only lends its shadow
+   map to the first: sharp shadows near the car melt into the wide ones of the whole circuit. */
+{
+  const chunk = THREE.ShaderChunk.lights_fragment_begin;
+  const from = chunk.indexOf('directionalLight = directionalLights[ i ];');
+  const to = chunk.indexOf('#pragma unroll_loop_end', from);
+  const end = chunk.lastIndexOf('}', to);
+  if (from < 0 || end < from) console.error('scene: the shadow shader of three.js has changed');
+  else {
+    THREE.ShaderChunk.lights_fragment_begin = `${chunk.slice(0, from)}
+    #if NUM_DIR_LIGHT_SHADOWS != 2 || UNROLLED_LOOP_INDEX != 1
+      ${chunk.slice(from, end).replace(/directLight\.color \*= [^;]+;/, `
+      #if NUM_DIR_LIGHT_SHADOWS == 2
+        if ( directLight.visible && receiveShadow ) {
+          vec2 nearAt = abs( vDirectionalShadowCoord[ 0 ].xy - 0.5 );
+          vec2 wideAt = abs( vDirectionalShadowCoord[ 1 ].xy - 0.5 );
+          float toWide = smoothstep( 0.4, 0.49, max( nearAt.x, nearAt.y ) );
+          float lit = 0.0;
+          if ( toWide < 1.0 ) lit += ( 1.0 - toWide ) * getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowIntensity, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );
+          if ( toWide > 0.0 ) {
+            float far = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowIntensity, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );
+            lit += toWide * mix( far, 1.0, smoothstep( 0.46, 0.5, max( wideAt.x, wideAt.y ) ) );
+          }
+          directLight.color *= lit;
+        }
+      #else
+        $&
+      #endif`)}
+    #endif
+    ${chunk.slice(end)}`;
+  }
+}
+
+/* The step that keeps a surface from shading itself goes along its normal. Rock faces seen from
+   behind have a normal that points into the hill, so always take the side toward the sun. */
+{
+  const chunk = THREE.ShaderChunk.shadowmap_vertex;
+  const was = 'shadowWorldPosition = worldPosition + vec4( shadowWorldNormal * directionalLightShadows[ i ].shadowNormalBias, 0 );';
+  if (!chunk.includes(was)) console.error('scene: the shadow offset shader of three.js has changed');
+  THREE.ShaderChunk.shadowmap_vertex = chunk.replace(was, `
+      shadowWorldPosition = worldPosition + vec4( shadowWorldNormal * directionalLightShadows[ i ].shadowNormalBias
+        * ( dot( shadowWorldNormal, vec3( directionalShadowMatrix[ i ][ 0 ].z, directionalShadowMatrix[ i ][ 1 ].z, directionalShadowMatrix[ i ][ 2 ].z ) ) > 0.0 ? - 1.0 : 1.0 ), 0 );`);
+}
+
 /* Environment presets: sky, light, fog, clouds, weather and road feel. */
 export const ENVIRONMENTS = {
   sunny: {
@@ -330,17 +378,29 @@ export function createStage() {
   const sun = new THREE.DirectionalLight(0xfff0d6, 3.2);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 20;
-  sun.shadow.camera.far = 420;
-  sun.shadow.camera.left = -70;
-  sun.shadow.camera.right = 70;
-  sun.shadow.camera.top = 70;
-  sun.shadow.camera.bottom = -70;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.04;
+  // deep enough that a cliff far toward a low sun still shades the road
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = SUN_FAR * 2;
+  sun.shadow.camera.left = -NEAR_SHADE;
+  sun.shadow.camera.right = NEAR_SHADE;
+  sun.shadow.camera.top = NEAR_SHADE;
+  sun.shadow.camera.bottom = -NEAR_SHADE;
+  sun.shadow.bias = -0.0001;
   sun.shadow.radius = 2.2;
   scene.add(sun);
   scene.add(sun.target);
+
+  /* The shade of the whole circuit. It has no light of its own: the shader reads it where the
+     sharp shadows round the car end (see lights_fragment_begin above). Rock, trees and stands
+     never move, so it is drawn once and not in every frame. */
+  const wide = new THREE.DirectionalLight(0x000000, 1);
+  wide.castShadow = true;
+  wide.shadow.mapSize.set(2048, 2048);
+  wide.shadow.autoUpdate = false;
+  wide.shadow.radius = 1.4;
+  scene.add(wide);
+  scene.add(wide.target);
+  const shade = { area: null, movers: null, stale: false };
 
   const weather = buildWeather();
   scene.add(weather.group);
@@ -479,6 +539,10 @@ export function createStage() {
     resizeTargets();
     bloom.enabled = q.bloom;
     sun.castShadow = q.shadows;
+    wide.visible = q.shadows;
+    shade.stale = true;
+    // the smallest step away from a surface that keeps it from shading itself
+    sun.shadow.normalBias = (NEAR_SHADE * 2 / q.shadowSize) * 1.5;
     if (sun.shadow.mapSize.x !== q.shadowSize) {
       sun.shadow.mapSize.set(q.shadowSize, q.shadowSize);
       if (sun.shadow.map) {
@@ -489,6 +553,18 @@ export function createStage() {
     applyWeatherVisibility();
     return qualityKey;
   }
+
+  /* Between cliffs, the sunlit slopes throw warm light back into the shade. Without it the
+     shaded side of a mountain road is nearly black. */
+  let bounce = 0;
+  const warmRock = new THREE.Color('#b3a183');
+  function aimBounce() {
+    const e = ENVIRONMENTS[envKey];
+    hemi.color.set(e.hemiSky);
+    hemi.groundColor.set(e.hemiGround).lerp(warmRock, bounce * (e.stars > 0.5 || e.snow ? 0 : 0.7));
+    hemi.intensity = e.hemiIntensity + e.sunIntensity * 0.34 * bounce;
+  }
+  const setBounce = (k) => { bounce = k; aimBounce(); };
 
   function setEnvironment(name, opts = {}) {
     envKey = ENVIRONMENTS[name] ? name : 'sunny';
@@ -516,10 +592,9 @@ export function createStage() {
 
     sun.color.set(e.sunColor);
     sun.intensity = e.sunIntensity;
-    if (sun.target) sun.position.copy(sun.target.position).addScaledVector(sunDir, 170);
-    hemi.color.set(e.hemiSky);
-    hemi.groundColor.set(e.hemiGround);
-    hemi.intensity = e.hemiIntensity;
+    aimSun(sun.target.position);
+    shade.stale = true;
+    aimBounce();
     renderer.toneMappingExposure = e.exposure;
 
     weather.rainMat.opacity = 0.34;
@@ -527,11 +602,59 @@ export function createStage() {
     return envKey;
   }
 
-  const setSunTarget = (pos) => {
-    sun.target.position.copy(pos);
+  const sunX = new THREE.Vector3();
+  const sunY = new THREE.Vector3();
+  const ahead = new THREE.Vector3();
+  /* Move the sharp shadows in whole steps of the shadow map, or their edges crawl as you drive. */
+  function aimSun(pos) {
+    sunX.crossVectors(UP, sunDir).normalize();
+    sunY.crossVectors(sunDir, sunX);
+    const step = (NEAR_SHADE * 2) / sun.shadow.mapSize.x;
+    const at = sun.target.position.copy(pos);
+    const x = at.dot(sunX);
+    const y = at.dot(sunY);
+    at.addScaledVector(sunX, Math.round(x / step) * step - x);
+    at.addScaledVector(sunY, Math.round(y / step) * step - y);
     sun.target.updateMatrixWorld();
-    sun.position.copy(pos).addScaledVector(sunDir, 170);
+    sun.position.copy(at).addScaledVector(sunDir, SUN_FAR);
+  }
+
+  // most of the sharp area lies in front of the camera, where you look
+  const setSunTarget = (pos) => {
+    camera.getWorldDirection(ahead);
+    ahead.y = 0;
+    if (ahead.lengthSq() > 1e-6) ahead.normalize().multiplyScalar(NEAR_SHADE * 0.45);
+    aimSun(ahead.add(pos));
   };
+
+  /* The part of the world that the wide shadow covers; movers() lists what must not leave a
+     shadow in it, because it drives away. */
+  const setShadeArea = (centre, radius, movers) => {
+    shade.area = { centre: centre.clone(), radius };
+    shade.movers = movers;
+    shade.stale = true;
+  };
+
+  function drawWideShade() {
+    shade.stale = false;
+    const { centre, radius } = shade.area;
+    const cam = wide.shadow.camera;
+    cam.left = cam.bottom = -radius;
+    cam.right = cam.top = radius;
+    cam.near = 1;
+    cam.far = (radius + 200) * 2;
+    cam.updateProjectionMatrix();
+    wide.shadow.normalBias = (radius * 2 / wide.shadow.mapSize.x) * 1.6;
+    wide.shadow.bias = -0.5 / cam.far;
+    wide.target.position.copy(centre);
+    wide.target.updateMatrixWorld();
+    wide.position.copy(centre).addScaledVector(sunDir, radius + 200);
+    wide.shadow.needsUpdate = true;
+    const hidden = shade.movers().filter((o) => o?.visible);
+    for (const o of hidden) o.visible = false;
+    post.rehearse();
+    for (const o of hidden) o.visible = true;
+  }
 
   const update = (dt) => {
     NATURE.uTime.value += dt;
@@ -550,6 +673,8 @@ export function createStage() {
     sun,
     bloom,
     setSunTarget,
+    setShadeArea,
+    setBounce,
     setQuality,
     setEnvironment,
     getEnvironment: () => envKey,
@@ -559,6 +684,7 @@ export function createStage() {
     render(timed = true) {
       if (timed) keepPace(performance.now());
       else pace.last = 0;
+      if (shade.stale && shade.area && wide.visible) drawWideShade();
       post.render();
     },
     /* Compile the shaders and send the pictures of something that is not on screen yet,

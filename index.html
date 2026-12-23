@@ -168,6 +168,14 @@
       <p class="tool-count" id="itemCount">Nothing placed</p>
       <button type="button" id="btnClearItems" class="btn ghost tool-clear" disabled>Remove all</button>
 
+      <p class="eyebrow tool-sep">Laps</p>
+      <div class="stepper" id="lapStepper">
+        <button type="button" data-step="-1" aria-label="Fewer laps">−</button>
+        <output id="lapCount" aria-live="polite">3</output>
+        <button type="button" data-step="1" aria-label="More laps">+</button>
+      </div>
+      <p class="hint" id="lapsHint"></p>
+
       <p class="eyebrow tool-sep">Elevation</p>
       <canvas id="profile" class="profile"></canvas>
       <p class="hint" id="profileHint">Gentle rolling road.</p>
@@ -240,7 +248,7 @@
     <div class="laps">
       <div class="big-row">
         <div class="big"><span>Position</span><b id="pos">5 / 5</b></div>
-        <div class="big"><span>Lap</span><b><span id="lapNo">1</span> / 3</b></div>
+        <div class="big"><span>Lap</span><b><span id="lapNo">1</span> / <span id="lapTotal">3</span></b></div>
       </div>
       <div class="stat stat-main"><span>Time</span><b id="lapTime">0:00.000</b></div>
       <div class="stat"><span>Best</span><b id="bestTime">--:--.---</b></div>
@@ -268,6 +276,7 @@
     </div>
 
     <div id="toast" class="toast"></div>
+    <div id="finishCard" class="finish-card"><b></b><span></span></div>
     <div id="partyHud" class="party-hud" hidden></div>
     <div id="offTrack" class="off-track">Off track</div>
     <div id="pitStatus" class="pit-status" hidden></div>

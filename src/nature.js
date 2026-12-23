@@ -765,7 +765,9 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
             vec3 r2 = cross( normal, sx );
             float det = dot( sx, r1 );
             vec3 grad = sign( det ) * ( dFdx( landH ) * r1 + dFdy( landH ) * r2 );
-            normal = normalize( abs( det ) * normal - bs * grad );
+            // the sides of a crack stay soft: too steep, and they turn black pixel by pixel
+            vec3 lean = grad * bs / max( abs( det ), 1e-9 );
+            normal = normalize( normal - lean / ( 1.0 + 1.9 * length( lean ) ) );
           }
         }`);
   };

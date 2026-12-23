@@ -1038,6 +1038,15 @@ export class Track {
     return NO_RAMP;
   }
 
+  /* The middle of the circuit and how far it reaches, with room for the cliffs and stands. */
+  get area() {
+    const box = new THREE.Box3().setFromPoints(this.samples.map((s) => s.p));
+    const centre = box.getCenter(new THREE.Vector3());
+    let reach = 0;
+    for (const s of this.samples) reach = Math.max(reach, Math.hypot(s.p.x - centre.x, s.p.z - centre.z));
+    return { centre, radius: reach + 70 };
+  }
+
   /* Interpolated centre-line frame at a distance along the lap. */
   frameAtS(s) {
     const n = this.count;

@@ -95,6 +95,9 @@ export function createShowcase(stage, cover) {
       shown = true;
     }
     stage.setSunTarget(car.group.position);
+    const { centre, radius } = track.area;
+    stage.setBounce(0);
+    stage.setShadeArea(centre, radius, () => [car?.group]);
   }
 
   function hide() {

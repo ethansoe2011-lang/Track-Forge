@@ -13,6 +13,7 @@ import { community, savedDriverName, saveDriverName } from './community.js';
 import { createCommunityPanel } from './communityPanel.js';
 import { createShowcase } from './showcase.js';
 import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
+import { FinishShot, autopilot, shotLead } from './finish.js';
 import { CarPhysics, DAMAGE_ZONES } from './physics.js';
 import { RivalField, DIFFICULTY } from './rivals.js';
 import { PartyManager } from './party.js';
@@ -81,6 +82,11 @@ const volumeEl = $('volume');
 const volumeValEl = $('volumeVal');
 const scenerySeg = $('scenerySeg');
 const sceneryHint = $('sceneryHint');
+const lapStepper = $('lapStepper');
+const lapCountEl = $('lapCount');
+const lapsHint = $('lapsHint');
+const lapTotalEl = $('lapTotal');
+const finishCardEl = $('finishCard');
 const partyTagEl = $('partyTag');
 const partyPanel = $('partyPanel');
 const authView = $('authView');
@@ -117,7 +123,8 @@ const pitStatusEl = $('pitStatus');
 const damageReportEl = $('damageReport');
 
 const UP = new THREE.Vector3(0, 1, 0);
-const TOTAL_LAPS = 3;
+const DEFAULT_LAPS = 3;
+const MAX_LAPS = 20;
 const REV_W = 264;
 const REV_H = 12;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -262,7 +269,9 @@ let scenery = 'normal';
 let aiEnabled = true;
 let difficulty = 'normal';
 let collisionDamage = true;
+let laps = DEFAULT_LAPS;
 try {
+  laps = Number(localStorage.getItem('tf-laps')) || DEFAULT_LAPS;
   quality = localStorage.getItem('apex-quality') || DEFAULT_QUALITY;
   environment = localStorage.getItem('apex-environment') || 'sunny';
   scenery = localStorage.getItem('apex-scenery') || 'normal';
@@ -424,9 +433,28 @@ function applyEnvironment(name, local = true) {
   if (local) broadcastPartySettings();
 }
 
+/* How many laps the next race has. The race in progress keeps its own number. */
+function applyLaps(n, local = true) {
+  laps = clamp(Math.round(Number(n)) || DEFAULT_LAPS, 1, MAX_LAPS);
+  if (local) try { localStorage.setItem('tf-laps', String(laps)); } catch { /* noop */ }
+  lapCountEl.textContent = String(laps);
+  syncLapStepper();
+  if (local) broadcastPartySettings();
+}
+
+function syncLapStepper() {
+  const guest = isPartyGuest();
+  lapStepper.querySelectorAll('button').forEach((b) => {
+    const step = Number(b.dataset.step);
+    b.disabled = guest || laps + step < 1 || laps + step > MAX_LAPS;
+  });
+  const km = shapeMeta && worldPts ? (shapeMeta.lapLen * laps) / 1000 : 0;
+  lapsHint.textContent = km ? `Race distance: ${km.toFixed(1)} km.` : `From 1 to ${MAX_LAPS} laps.`;
+}
+
 /* Every race factor the party owner controls. */
 function partySettings() {
-  return { environment, scenery, aiEnabled, difficulty, collisionDamage };
+  return { environment, scenery, aiEnabled, difficulty, collisionDamage, laps };
 }
 
 function broadcastPartySettings() {
@@ -450,6 +478,7 @@ function lockTrackControls() {
     .forEach((b) => { b.disabled = guest; });
   btnRandom.disabled = guest;
   btnClear.disabled = guest;
+  syncLapStepper();
   if (guest && drawing) drawing = false;
   updateToolbar();
 }
@@ -983,6 +1012,7 @@ function updateToolbar() {
   btnClearItems.disabled = guest || (tool === 'draw' ? !parts.length : !list.length);
   btnPost.disabled = guest || !worldPts || !previewPx;
   refreshProfile();
+  syncLapStepper();
 }
 
 function toolList(name) {
@@ -1564,6 +1594,8 @@ function setupWorld() {
   race.best = Infinity;
   race.lapTimes = [];
   race.total = 0;
+  race.laps = laps;
+  lapTotalEl.textContent = String(laps);
   race.stage = -1;
   race.trackKey = trackKey();
   race.bestSectors = loadBestSectors(race.trackKey);
@@ -1591,9 +1623,13 @@ function setupWorld() {
   posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : (party.inParty() ? 'Party' : '—');
 
   stage.setSunTarget(phys.pos);
+  stage.setBounce(scenery === 'mountain' ? 1 : 0);
+  const { centre, radius } = track.area;
+  stage.setShadeArea(centre, radius, () => [race.car?.group, race.rivals?.group, ...[...remoteCars.values()].map((rc) => rc.car.group)]);
 }
 
 function teardown() {
+  endShot();
   releaseParty();
   race.held = false;
   clearRemoteCars();
@@ -1624,7 +1660,7 @@ function teardown() {
 }
 
 function setLapHud() {
-  lapNoEl.textContent = String(Math.min(race.lap, TOTAL_LAPS));
+  lapNoEl.textContent = String(Math.min(race.lap, race.laps));
   lapTimeEl.textContent = fmt(race.lapClock);
   bestTimeEl.textContent = fmt(race.best);
   lastTimeEl.textContent = fmt(race.lapTimes[race.lapTimes.length - 1] ?? Infinity);
@@ -1735,7 +1771,7 @@ function finishLap() {
   }
   lastTimeEl.textContent = fmt(t);
 
-  if (race.lapTimes.length >= TOTAL_LAPS) {
+  if (race.lapTimes.length >= race.laps) {
     finishRace();
     return;
   }
@@ -1743,8 +1779,8 @@ function finishLap() {
   race.lap += 1;
   lapNoEl.textContent = String(race.lap);
   resetSectors();
-  showToast(race.lap === TOTAL_LAPS ? 'Final lap' : `Lap ${race.lap}`, true, 1200);
-  audio.lap(race.lap === TOTAL_LAPS ? 'final' : (lapBest && race.lapTimes.length > 1 ? 'best' : 'lap'));
+  showToast(race.lap === race.laps ? 'Final lap' : `Lap ${race.lap}`, true, 1200);
+  audio.lap(race.lap === race.laps ? 'final' : (lapBest && race.lapTimes.length > 1 ? 'best' : 'lap'));
   audio.crowdCheer(0.5);
 }
 
@@ -1809,12 +1845,50 @@ function finishRace() {
     li.innerHTML = `<span>Lap ${i + 1}</span><em class="chips">${chips}</em><b>${fmt(t)}</b>`;
     list.appendChild(li);
   });
-  resultsEl.hidden = false;
+  if (race.shot) {
+    // the results wait until the slow-motion picture has played
+    race.shot.crossed = true;
+    finishCardEl.querySelector('b').textContent = $('resPlace').textContent;
+    finishCardEl.querySelector('span').textContent = fmt(race.total);
+    finishCardEl.classList.add('show');
+  } else {
+    resultsEl.hidden = false;
+  }
   showToast('Finish', false, 1600);
   audio.finish();
   audio.crowdCheer(1);
   submitCommunityRun();
 }
+
+/* ── The finish in slow motion ───────────────────────────── */
+
+const calmMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+
+function startShot(toLine) {
+  race.shot = new FinishShot(race.track, race.phys, toLine);
+  // the picture is taken from outside, so the whole car must show
+  race.car.setFirstPerson(false);
+  race.car.setCockpit(false);
+  hud.classList.add('is-finish');
+}
+
+function endShot() {
+  if (!race.shot) return;
+  race.shot = null;
+  hud.classList.remove('is-finish');
+  finishCardEl.classList.remove('show');
+  if (race.car) applyCameraToCar(race.car);
+}
+
+function openResults() {
+  endShot();
+  resultsEl.hidden = false;
+}
+
+// a tap or Enter goes straight to the results
+window.addEventListener('pointerdown', () => {
+  if (race.mode === 'done' && race.shot?.after > 0.6) openResults();
+});
 
 async function submitCommunityRun() {
   resCommunityEl.hidden = true;
@@ -1824,7 +1898,8 @@ async function submitCommunityRun() {
   const run = {
     driver: driverName(),
     best: race.best,
-    total: race.total,
+    // the board compares three-lap races only
+    total: race.laps === 3 ? race.total : null,
     sectors: race.lapSectors[bestIdx]?.every((t) => t != null) ? race.lapSectors[bestIdx] : null,
     car: carConfig.body,
     topSpeed: race.topSpeed * 3.6,
@@ -1871,12 +1946,13 @@ window.addEventListener('keydown', (e) => {
     restartRace();
   }
   if ((e.code === 'Digit1' || e.code === 'Numpad1') && race.track
-    && ['countdown', 'race', 'done', 'paused'].includes(race.mode)) {
+    && ['countdown', 'race', 'done', 'paused'].includes(race.mode) && !race.shot) {
     toggleCamera();
   }
   if (e.code === 'KeyL' && race.track && ['countdown', 'race', 'done', 'paused'].includes(race.mode)) {
     applyHeadlights(!headlights, true);
   }
+  if (e.code === 'Enter' && !e.repeat && race.mode === 'done' && race.shot) openResults();
   if (e.code === 'Escape') handleEscape();
 });
 
@@ -1982,6 +2058,7 @@ function startRace(fromParty = false) {
       collisionDamage,
       aiEnabled,
       difficulty,
+      laps,
     });
   }
 }
@@ -2002,6 +2079,7 @@ function restartRace(fromParty = false) {
     }
     if (party.isHost()) party.broadcastRestart();
   }
+  endShot();
   // a restart also ends a pause, here and for the guests
   race.held = false;
   race.partyPaused = false;
@@ -2222,7 +2300,7 @@ function resumeRace(byLeader = false) {
   homeMenuEl.hidden = false;
   partyPanel.hidden = true;
   hud.hidden = false;
-  resultsEl.hidden = race.mode !== 'done';
+  resultsEl.hidden = race.mode !== 'done' || !!race.shot;
   keys.clear();
   audio.setPaused(false);
   prev = performance.now();
@@ -2248,6 +2326,8 @@ function handleEscape() {
   }
   if (race.mode === 'menu') {
     goHome();
+  } else if (race.mode === 'done' && race.shot) {
+    openResults();
   } else if (race.mode === 'paused') {
     if (!settingsEl.hidden) closeSettings();
     else resumeRace();
@@ -2303,6 +2383,13 @@ envSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => {
     if (!guardTrackEdit()) return;
     applyEnvironment(btn.dataset.env);
+  });
+});
+lapStepper.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (!guardTrackEdit()) return;
+    applyLaps(laps + Number(btn.dataset.step));
+    audio.ui('click');
   });
 });
 scenerySeg.querySelectorAll('button').forEach((btn) => {
@@ -2878,6 +2965,7 @@ function handlePartySettings(settings) {
     applyDifficulty(settings.difficulty, false);
   }
   if (typeof settings.collisionDamage === 'boolean') applyCollisionDamage(settings.collisionDamage, false);
+  if (Number.isFinite(settings.laps)) applyLaps(settings.laps, false);
 }
 
 function handlePartyRestart() {
@@ -2904,6 +2992,7 @@ function handlePartyStart(payload) {
   if (typeof payload.difficulty === 'string' && DIFFICULTY[payload.difficulty]) {
     applyDifficulty(payload.difficulty, false);
   }
+  if (Number.isFinite(payload.laps)) applyLaps(payload.laps, false);
   lockTrackControls();
   worldPts = payload.pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
   const frac = (u) => Number.isFinite(u) && u >= 0 && u < 1;
@@ -2944,6 +3033,12 @@ function updateCamera(dt) {
   const cam = stage.camera;
   const fwdX = Math.sin(phys.yaw);
   const fwdZ = Math.cos(phys.yaw);
+
+  if (race.shot) {
+    updateChase(dt, phys, fwdX, fwdZ);
+    race.shot.film(cam);
+    return;
+  }
 
   if (race.lookBack && race.car) {
     updateChase(dt, phys, fwdX, fwdZ);
@@ -3243,7 +3338,8 @@ function updateRaceAudio(input) {
     audio.setCrowdProximity(clamp(0.55 + out / (race.track.limit * 2), 0, 1));
   }
 
-  audio.setLookBack(race.lookBack);
+  // the low, soft sound of looking back also suits slow motion
+  audio.setLookBack(race.lookBack || !!race.shot);
 
   rivalSound.length = 0;
   if (race.rivals) {
@@ -3264,8 +3360,25 @@ function updateRaceAudio(input) {
 
 /* ── Main loop ───────────────────────────────────────────── */
 
-function update(dt) {
-  const input = readInput();
+/* The game drives in the finish picture, then parks the car at the side of the road. */
+function afterLine(real) {
+  const { phys, shot, track } = race;
+  if (shot) {
+    race.cruise = 24;
+    // over the line the car lifts off, so it can follow a bend at any speed
+    return autopilot(track, phys, shot.crossed ? 30 : 200, shot.lat);
+  }
+  race.cruise = Math.max(0, (race.cruise ?? 24) - real * 3.2);
+  const edge = (phys.info.lateral < 0 ? -1 : 1) * (track.halfWidth - 1.7);
+  return autopilot(track, phys, race.cruise, edge);
+}
+
+function update(real) {
+  if (race.shot?.done) openResults();
+  else if (race.shot?.lost) endShot();
+  const { shot } = race;
+  const dt = shot ? shot.step(real) : real;
+  const input = shot || race.mode === 'done' ? afterLine(real) : readInput();
 
   if (race.mode === 'countdown') {
     race.countdown -= dt;
@@ -3293,7 +3406,15 @@ function update(dt) {
 
     // hold the car still on the line until the lights go out
     race.phys.vel.set(0, 0, 0);
+  } else if (race.mode === 'done') {
+    race.phys.update(dt, input);
+    // brake hard once the picture is over, so a fast finish on a bend does not end in the wall
+    if (!shot && race.phys.speed > 24) race.phys.vel.multiplyScalar(Math.exp(-2.4 * dt));
+    if (race.cruise <= 0 && race.phys.speed < 2) race.phys.vel.set(0, 0, 0);
   } else if (race.mode === 'race') {
+    const toLine = race.track.length - race.distance;
+    if (!shot && race.lap === race.laps && race.sector === 2 && !calmMotion?.matches
+      && toLine < shotLead(race.phys)) startShot(toLine);
     race.phys.update(dt, input);
     race.lapClock += dt;
 
@@ -3336,7 +3457,7 @@ function update(dt) {
     race.track.update(dt, stage.camera.position);
 
     // co-op: send our pose about 15 times a second and smooth the others
-    partyClock += dt;
+    partyClock += real;
     if (party.inParty() && ['countdown', 'race', 'done'].includes(race.mode) && partyClock >= 0.066) {
       partyClock = 0;
       const q = race.car.group.quaternion;
@@ -3365,7 +3486,7 @@ function update(dt) {
         total: race.total,
       });
     }
-    updateRemoteCars(dt);
+    updateRemoteCars(real);
     if (race.mode === 'race') resolveRemoteContacts(race.phys, dt);
     if (race.car) race.car.setDamage(collisionDamage ? race.phys.damage : 0, collisionDamage ? race.phys.parts : null);
     updatePitHud();
@@ -3440,6 +3561,7 @@ applyDifficulty(difficulty);
 applyEnvironment(environment);
 applyScenery(scenery);
 applyCollisionDamage(collisionDamage);
+applyLaps(laps);
 applyHeadlights(headlights);
 applySound(soundOn, volume);
 audio.prepare();

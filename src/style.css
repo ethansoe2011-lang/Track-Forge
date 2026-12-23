@@ -98,6 +98,11 @@ h1, h2, p { margin: 0; }
 }
 .seg button:hover { background: var(--raised); color: var(--ink); }
 .seg button.is-active { background: #fff; color: #111; font-weight: 600; }
+.stepper { display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; width: 100%; padding: 3px; background: var(--well); border-radius: 2px; }
+.stepper button { padding: 5px 0 7px; border: 0; border-radius: 1px; background: var(--raised); color: var(--ink); font-size: 20px; line-height: 1.2; font-weight: 600; }
+.stepper button:hover:not(:disabled) { background: #fff; color: #111; }
+.stepper button:disabled { opacity: 0.35; cursor: default; }
+.stepper output { font: 700 24px/1 var(--head); text-align: center; font-variant-numeric: tabular-nums; }
 .seg-wrap { flex-wrap: wrap; }
 .seg-wrap button { flex: 1 1 45%; }
 
@@ -322,6 +327,7 @@ kbd:last-of-type { margin-right: 5px; }
 
 .toolbar .lock-hint { margin-top: 10px; padding: 9px 11px; background: #fff; color: #111; }
 .toolbar.is-locked .tool,
+.toolbar.is-locked .stepper,
 .toolbar.is-locked .seg button,
 .toolbar.is-locked .env-grid button,
 .toolbar.is-locked .tool-clear { opacity: 0.45; cursor: default; pointer-events: none; }
@@ -517,6 +523,41 @@ kbd:last-of-type { margin-right: 5px; }
 .fps:not([hidden]) ~ .party-hud { top: 36px; }
 .fps:not([hidden]) ~ .look-back { top: 74px; }
 
+/* the finish in slow motion: a wide picture with only the result on it */
+#hud::before, #hud::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 11vh;
+  background: #000;
+  transform: scaleY(0);
+  transition: transform 0.35s ease-out;
+}
+#hud::before { top: 0; transform-origin: top; }
+#hud::after { bottom: 0; transform-origin: bottom; }
+#hud.is-finish::before, #hud.is-finish::after { transform: none; }
+#hud.is-finish > :not(.toast):not(.finish-card) { visibility: hidden; }
+#hud.is-finish .toast { top: 13vh; }
+.finish-card {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  height: 11vh;
+  font: 600 clamp(17px, 3.4vh, 28px)/1 var(--head);
+  font-variant-numeric: tabular-nums;
+}
+.finish-card.show { display: flex; }
+.finish-card span { color: #c3c8cc; }
+
+.card > :not(#resLaps) { flex-shrink: 0; }
+
 /* the results panel replaces the race display */
 #hud:has(~ #results:not([hidden])) > :not(#minimap):not(.party-hud) { visibility: hidden; }
 
@@ -531,7 +572,7 @@ kbd:last-of-type { margin-right: 5px; }
   width: min(480px, 100vw);
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: safe center;
   padding: 30px var(--gutter);
   padding-right: 40px;
   overflow-y: auto;
@@ -543,7 +584,7 @@ kbd:last-of-type { margin-right: 5px; }
 .place { margin-top: 6px; font-size: 19px; font-weight: 600; order: 1; }
 .total { margin: 0 0 22px; font-size: 19px; color: var(--dim); order: 2; }
 .total::before { content: "Race time "; }
-#resLaps { order: 3; list-style: none; margin: 0 0 22px; padding: 0; border-top: 1px solid var(--line); }
+#resLaps { order: 3; flex: 0 1 auto; min-height: min(140px, 40vh); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #454c52 transparent; list-style: none; margin: 0 0 22px; padding: 0; border-top: 1px solid var(--line); }
 #resLaps li { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; color: var(--dim); }
 #resLaps li b { min-width: 74px; text-align: right; font-weight: 600; color: var(--ink); }
 #resLaps li.best b { color: #cf9bff; }
