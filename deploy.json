@@ -1,0 +1,12 @@
+{
+  "entrypoint": "worker.js",
+  "compatibilityDate": "2026-10-01",
+  "compatibilityFlags": [],
+  "modules": [
+    { "name": "worker.js", "type": "esm", "path": "server/worker.js" },
+    { "name": "communityApi.js", "type": "esm", "path": "server/communityApi.js" },
+    { "name": "d1Store.js", "type": "esm", "path": "server/d1Store.js" }
+  ],
+  "assetsDirectory": "dist",
+  "spa": true
+}

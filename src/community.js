@@ -1,17 +1,24 @@
 import { createCommunityApi, createMemoryStore, newId } from '../server/communityApi.js';
 
-/* Client for community tracks. Talks to /api on the game server; when no server
-   answers (a plain static host), the same API runs on this device instead. */
+/* Client for community tracks. Talks to /api on the game server. A plain static host has
+   no such API, and then the same code runs on this device instead. */
 
 const LOCAL_KEY = 'tf-community';
 const DRIVER_ID_KEY = 'tf-driver-id';
 const DRIVER_NAME_KEY = 'tf-driver-name';
 
+function readLocal() {
+  try {
+    const data = JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null');
+    if (Array.isArray(data?.tracks) && Array.isArray(data?.runs)) return data;
+  } catch { /* noop */ }
+  return { tracks: [], runs: [] };
+}
+
 let localHandle = null;
 function local() {
   if (localHandle) return localHandle;
-  let data = { tracks: [], runs: [] };
-  try { data = JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null') || data; } catch { /* noop */ }
+  const data = readLocal();
   const save = (d) => {
     try { localStorage.setItem(LOCAL_KEY, JSON.stringify(d)); } catch { /* full or blocked */ }
   };
@@ -20,22 +27,29 @@ function local() {
 }
 
 export const community = {
-  mode: 'unknown', // 'online' when the server answers, 'local' when it does not
+  mode: 'unknown', // 'online' when the server answers, 'local' on a host without one, 'offline' when nothing answers
   _probe: null,
 
   probe() {
     if (!this._probe) {
       this._probe = fetch('/api/health', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((j) => { this.mode = j && j.ok ? 'online' : 'local'; })
-        .catch(() => { this.mode = 'local'; })
-        .then(() => this.mode);
+        .then(async (r) => {
+          const json = await r.json().catch(() => null);
+          this.mode = json?.ok ? 'online' : r.status >= 500 ? 'offline' : 'local';
+        })
+        .catch(() => { this.mode = 'offline'; })
+        .then(() => {
+          // a lost connection can come back, so ask again next time
+          if (this.mode === 'offline') this._probe = null;
+          return this.mode;
+        });
     }
     return this._probe;
   },
 
   async request(method, path, query = {}, body = null) {
     await this.probe();
+    if (this.mode === 'offline') throw new Error('The game server does not answer. Check your connection.');
     if (this.mode === 'local') {
       const out = await local()(method, path, query, body);
       if (out.status >= 400) throw new Error(out.json.error || 'Request failed.');
@@ -55,16 +69,36 @@ export const community = {
   },
 
   list(sort = 'new', q = '') {
-    return this.request('GET', '/api/tracks', { sort, q, author: driverId() });
+    return this.request('GET', '/api/tracks', { sort, q, me: driverId() });
   },
   get(id) {
-    return this.request('GET', `/api/tracks/${encodeURIComponent(id)}`);
+    return this.request('GET', `/api/tracks/${encodeURIComponent(id)}`, { me: driverId() });
   },
   post({ name, author, layout, lapLen }) {
     return this.request('POST', '/api/tracks', {}, { name, author, authorId: driverId(), layout, lapLen });
   },
   submitRun(id, run) {
     return this.request('POST', `/api/tracks/${encodeURIComponent(id)}/runs`, {}, { ...run, driverId: driverId() });
+  },
+
+  /* Tracks that were posted while the site had no shared board. They are still on this device. */
+  waiting() {
+    return this.mode === 'online' ? readLocal().tracks.length : 0;
+  },
+  /* Send them, each with this driver's best time. A track leaves this device once the server has it. */
+  async uploadWaiting() {
+    const me = driverId();
+    for (const track of readLocal().tracks) {
+      const { track: sent } = await this.post({
+        name: track.name, author: track.author, layout: track.layout, lapLen: track.lapLen ?? undefined,
+      });
+      const data = readLocal();
+      const best = data.runs.filter((r) => r.trackId === track.id && r.driverId === me).sort((a, b) => a.best - b.best)[0];
+      data.tracks = data.tracks.filter((t) => t.id !== track.id);
+      data.runs = data.runs.filter((r) => r.trackId !== track.id);
+      localStorage.setItem(LOCAL_KEY, JSON.stringify(data));
+      if (best) await this.submitRun(sent.id, best).catch(() => { /* the track itself is safe */ });
+    }
   },
 };
 

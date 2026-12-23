@@ -610,6 +610,9 @@ input::placeholder { color: #7b8288; }
 .community-bar .seg button { flex: none; padding: 8px 18px; white-space: nowrap; }
 .community-bar input { flex: 1; }
 
+.upload-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 12px; background: var(--raised); font-size: 14px; }
+.upload-row .btn { background: #fff; color: #111; }
+
 .track-grid { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 8px; }
 .track-grid li { display: flex; }
 .track-card { width: 100%; display: flex; gap: 14px; padding: 12px; border: 0; border-radius: 0; background: var(--raised); text-align: left; }
@@ -896,8 +899,27 @@ input::placeholder { color: #7b8288; }
 @media (max-height: 500px) {
   .touch-top { top: 10px; right: 132px; }
   .is-touch .speedo { left: 50%; bottom: 14px; transform: translateX(-50%); }
-  .is-touch .damage-report, .is-touch #hud.is-cockpit .damage-report { bottom: 174px; }
+  /* beside the lap panel: over the roof of the cockpit, clear of the mirror and the buttons */
+  .is-touch .damage-report, .is-touch #hud.is-cockpit .damage-report {
+    top: 10px;
+    right: auto;
+    bottom: auto;
+    left: 190px;
+    max-width: calc(100vw - 465px);
+    padding: 4px 7px;
+    border-right: 0;
+    border-left: 3px solid #ff4a35;
+    font-size: 11px;
+    line-height: 1.4;
+    text-align: left;
+  }
+  .is-touch .toast { top: 68px; }
   .is-touch .off-track { bottom: 96px; }
   .is-touch .pit-status { bottom: 134px; }
   .is-touch .party-hud { top: 52px; right: 132px; }
+}
+
+@media (max-height: 500px) and (max-width: 720px) {
+  .is-touch .laps { width: 156px; }
+  .is-touch .damage-report, .is-touch #hud.is-cockpit .damage-report { left: 170px; max-width: calc(100vw - 440px); }
 }

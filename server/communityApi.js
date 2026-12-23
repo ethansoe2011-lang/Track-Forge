@@ -1,8 +1,8 @@
 /* Community tracks: post a circuit, race it, compare lap times.
 
    One request handler shared by every backend. A store supplies the data:
-   a JSON file behind the Vite server, D1 in the Worker, or localStorage in
-   the browser when no server answers. Handlers take plain values and return
+   a JSON file behind the Vite server, D1 in the Worker (d1Store.js), or
+   localStorage in the browser when no server answers. Handlers take plain values and return
    { status, json } so each host can wrap them in its own request type. */
 
 const SCENERIES = ['normal', 'daytona', 'mountain'];
@@ -49,12 +49,23 @@ export function cleanLayout(layout) {
   return { layout: { pts, jumps, boosts, hills, scenery } };
 }
 
-function cleanRun(body) {
+// metres a second, a little above what the fastest car can do on a boost pad
+const TOP_SPEED = 160;
+
+/* Straight lines between the points: never longer than the real lap. */
+const lapAtLeast = (pts) => pts.reduce((sum, p, i) => {
+  const q = pts[(i + 1) % pts.length];
+  return sum + Math.hypot(q.x - p.x, q.z - p.z);
+}, 0);
+
+function cleanRun(body, pts) {
   const best = num(body?.best);
   if (!Number.isFinite(best) || best < 5 || best > 1800) return { error: 'That lap time is not valid.' };
+  if (best < lapAtLeast(pts) / TOP_SPEED) return { error: 'That lap time is too fast for this track.' };
   const total = num(body?.total);
   const sectors = Array.isArray(body?.sectors) && body.sectors.length === 3
     && body.sectors.every((t) => Number.isFinite(num(t)) && t > 0 && t < 1800)
+    && Math.abs(body.sectors[0] + body.sectors[1] + body.sectors[2] - best) < 0.05
     ? body.sectors.map((t) => Math.round(t * 1000) / 1000)
     : null;
   const topSpeed = num(body?.topSpeed);
@@ -71,23 +82,29 @@ function cleanRun(body) {
   };
 }
 
+export const driverKey = (r) => (r.driverId === 'anon' ? `anon:${r.driver}` : r.driverId);
+
 /* Best run per driver, fastest first. */
 export function leaderboard(runs) {
   const byDriver = new Map();
   for (const r of runs) {
-    const key = r.driverId === 'anon' ? `anon:${r.driver}` : r.driverId;
+    const key = driverKey(r);
     const prev = byDriver.get(key);
     if (!prev || r.best < prev.best) byDriver.set(key, r);
   }
   return [...byDriver.values()].sort((a, b) => a.best - b.best || a.createdAt - b.createdAt);
 }
 
-function summary(track, stats) {
+/* driverId and authorId stay on the server: whoever knows one can post as that driver.
+   Answers only say whether a track or a time belongs to the person who asked. */
+const isMine = (id, me) => id !== 'anon' && id === me;
+
+function summary(track, stats, me) {
   return {
     id: track.id,
     name: track.name,
     author: track.author,
-    authorId: track.authorId,
+    mine: isMine(track.authorId, me),
     createdAt: track.createdAt,
     lapLen: track.lapLen,
     scenery: track.layout.scenery,
@@ -104,49 +121,29 @@ function summary(track, stats) {
   };
 }
 
-function details(track, runs) {
-  const board = leaderboard(runs);
-  const bestSectors = [Infinity, Infinity, Infinity];
-  let topSpeed = 0;
-  let totalBest = Infinity;
-  for (const r of runs) {
-    if (r.sectors) r.sectors.forEach((t, i) => { if (t < bestSectors[i]) bestSectors[i] = t; });
-    if (r.topSpeed > topSpeed) topSpeed = r.topSpeed;
-    if (r.total && r.total < totalBest) totalBest = r.total;
-  }
-  const avgBest = board.length ? board.reduce((a, r) => a + r.best, 0) / board.length : null;
-  const stats = {
-    runs: runs.length,
-    drivers: board.length,
-    bestLap: board[0]?.best ?? null,
-    bestDriver: board[0]?.driver ?? null,
-  };
-  return {
-    track: { ...summary(track, stats), layout: track.layout },
-    stats: {
-      ...stats,
-      avgBest,
-      bestSectors: bestSectors.map((t) => (Number.isFinite(t) ? t : null)),
-      topSpeed: topSpeed || null,
-      bestRace: Number.isFinite(totalBest) ? totalBest : null,
-    },
-    leaderboard: board.slice(0, 50),
-    recent: runs.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, 8),
-  };
-}
+const publicRun = (r, me) => ({
+  driver: r.driver,
+  mine: isMine(r.driverId, me),
+  best: r.best,
+  total: r.total,
+  sectors: r.sectors,
+  car: r.car,
+  topSpeed: r.topSpeed,
+  createdAt: r.createdAt,
+});
 
+/* A store has these methods:
+   listTracks({ sort, q, me, limit }) -> [{ track, stats }]
+   countTracks(), getTrack(id), insertTrack(track)
+   trackDetails(id, { board, recent }) -> { stats, leaderboard, recent }
+   insertRun(run) -> { rank, of, personalBest, bestLap } */
 export function createCommunityApi(store) {
-  async function listTracks(query) {
+  async function listTracks(query, me) {
     const sort = ['new', 'popular', 'mine'].includes(query.sort) ? query.sort : 'new';
     const q = clean(query.q, 40).toLowerCase();
-    const tracks = await store.allTracks();
-    const stats = await store.trackStats();
-    let list = tracks.map((t) => summary(t, stats.get(t.id)));
-    if (sort === 'mine') list = list.filter((t) => t.authorId && t.authorId === query.author);
-    if (q) list = list.filter((t) => t.name.toLowerCase().includes(q) || t.author.toLowerCase().includes(q));
-    if (sort === 'popular') list.sort((a, b) => b.runs - a.runs || b.createdAt - a.createdAt);
-    else list.sort((a, b) => b.createdAt - a.createdAt);
-    return ok({ tracks: list.slice(0, 120) });
+    if (sort === 'mine' && !me) return ok({ tracks: [] });
+    const list = await store.listTracks({ sort, q, me, limit: 120 });
+    return ok({ tracks: list.map(({ track, stats }) => summary(track, stats, me)) });
   }
 
   async function postTrack(body) {
@@ -168,51 +165,50 @@ export function createCommunityApi(store) {
       layout,
     };
     await store.insertTrack(track);
-    return ok({ track: summary(track, null) }, 201);
+    return ok({ track: summary(track, null, track.authorId) }, 201);
   }
 
-  async function getTrack(id) {
+  async function getTrack(id, me) {
     const track = await store.getTrack(id);
     if (!track) return bad('Track not found.', 404);
-    return ok(details(track, await store.runsFor(id)));
+    const { stats, leaderboard: board, recent } = await store.trackDetails(id, { board: 50, recent: 8 });
+    return ok({
+      track: { ...summary(track, stats, me), layout: track.layout },
+      stats,
+      leaderboard: board.map((r) => publicRun(r, me)),
+      recent: recent.map((r) => publicRun(r, me)),
+    });
   }
 
   async function postRun(id, body) {
     const track = await store.getTrack(id);
     if (!track) return bad('Track not found.', 404);
-    const { run, error } = cleanRun(body);
+    const { run, error } = cleanRun(body, track.layout.pts);
     if (error) return bad(error);
     run.id = newId(10);
     run.trackId = id;
     run.createdAt = Date.now();
-    await store.insertRun(run);
-    const board = leaderboard(await store.runsFor(id));
-    const key = run.driverId === 'anon' ? null : run.driverId;
-    const idx = board.findIndex((r) => (key ? r.driverId === key : r.id === run.id));
-    return ok({
-      rank: idx + 1,
-      of: board.length,
-      personalBest: idx >= 0 && board[idx].id === run.id,
-      bestLap: board[0]?.best ?? null,
-    }, 201);
+    return ok(await store.insertRun(run), 201);
   }
 
   /* method: 'GET' | 'POST'; path like '/api/tracks/abc'; query: plain object; body: parsed JSON */
   return async function handle(method, path, query = {}, body = null) {
     const parts = path.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+    const me = idOk(query.me) ? query.me : null;
     try {
       if (parts[0] === 'health') return ok({ ok: true });
       if (parts[0] !== 'tracks') return bad('Not found.', 404);
       if (parts.length === 1) {
-        if (method === 'GET') return await listTracks(query);
+        if (method === 'GET') return await listTracks(query, me);
         if (method === 'POST') return await postTrack(body);
       } else if (idOk(parts[1])) {
-        if (parts.length === 2 && method === 'GET') return await getTrack(parts[1]);
+        if (parts.length === 2 && method === 'GET') return await getTrack(parts[1], me);
         if (parts.length === 3 && parts[2] === 'runs' && method === 'POST') return await postRun(parts[1], body);
       }
       return bad('Not found.', 404);
     } catch (err) {
-      return bad(err?.message || 'Server error.', 500);
+      console.error('community api', err);
+      return bad('The server had a problem. Try again in a moment.', 500);
     }
   };
 }
@@ -221,31 +217,59 @@ export function createCommunityApi(store) {
 export function createMemoryStore(data, save = () => {}) {
   data.tracks = Array.isArray(data.tracks) ? data.tracks : [];
   data.runs = Array.isArray(data.runs) ? data.runs : [];
+  const runsFor = (id) => data.runs.filter((r) => r.trackId === id);
+  const smallest = (list) => {
+    const good = list.filter((v) => v != null);
+    return good.length ? Math.min(...good) : null;
+  };
+  const basics = (runs, board) => ({
+    runs: runs.length,
+    drivers: board.length,
+    bestLap: board[0]?.best ?? null,
+    bestDriver: board[0]?.driver ?? null,
+  });
   return {
-    async allTracks() { return data.tracks; },
+    async listTracks({ sort, q, me, limit }) {
+      const byTrack = new Map();
+      for (const r of data.runs) {
+        if (!byTrack.has(r.trackId)) byTrack.set(r.trackId, []);
+        byTrack.get(r.trackId).push(r);
+      }
+      let list = data.tracks.map((track) => {
+        const runs = byTrack.get(track.id) || [];
+        return { track, stats: basics(runs, leaderboard(runs)) };
+      });
+      if (sort === 'mine') list = list.filter(({ track }) => isMine(track.authorId, me));
+      if (q) list = list.filter(({ track: t }) => t.name.toLowerCase().includes(q) || t.author.toLowerCase().includes(q));
+      list.sort((a, b) => (sort === 'popular' ? b.stats.runs - a.stats.runs : 0) || b.track.createdAt - a.track.createdAt);
+      return list.slice(0, limit);
+    },
     async countTracks() { return data.tracks.length; },
     async getTrack(id) { return data.tracks.find((t) => t.id === id) || null; },
     async insertTrack(track) { data.tracks.push(track); save(data); },
-    async runsFor(id) { return data.runs.filter((r) => r.trackId === id); },
+    async trackDetails(id, { board: boardSize, recent }) {
+      const runs = runsFor(id);
+      const board = leaderboard(runs);
+      return {
+        stats: {
+          ...basics(runs, board),
+          avgBest: board.length ? board.reduce((a, r) => a + r.best, 0) / board.length : null,
+          bestSectors: [0, 1, 2].map((k) => smallest(runs.map((r) => r.sectors?.[k]))),
+          topSpeed: Math.max(0, ...runs.map((r) => r.topSpeed || 0)) || null,
+          bestRace: smallest(runs.map((r) => r.total)),
+        },
+        leaderboard: board.slice(0, boardSize),
+        recent: runs.sort((a, b) => b.createdAt - a.createdAt).slice(0, recent),
+      };
+    },
     async insertRun(run) {
       data.runs.push(run);
       // keep the file bounded: drop the oldest runs first
       if (data.runs.length > 50000) data.runs.splice(0, data.runs.length - 50000);
       save(data);
-    },
-    async trackStats() {
-      const byTrack = new Map();
-      for (const r of data.runs) {
-        let list = byTrack.get(r.trackId);
-        if (!list) byTrack.set(r.trackId, (list = []));
-        list.push(r);
-      }
-      const out = new Map();
-      for (const [id, runs] of byTrack) {
-        const board = leaderboard(runs);
-        out.set(id, { runs: runs.length, drivers: board.length, bestLap: board[0]?.best ?? null, bestDriver: board[0]?.driver ?? null });
-      }
-      return out;
+      const board = leaderboard(runsFor(run.trackId));
+      const idx = board.findIndex((r) => driverKey(r) === driverKey(run));
+      return { rank: idx + 1, of: board.length, personalBest: board[idx].id === run.id, bestLap: board[0].best };
     },
   };
 }

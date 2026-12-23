@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { community, driverId } from './community.js';
+import { community } from './community.js';
 import { CAR_BODIES } from './car.js';
 
 /* Community screens: browse posted tracks, open one for its stats and
@@ -125,6 +125,9 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   const searchEl = $('communitySearch');
   const statusEl = $('communityStatus');
   const grid = $('trackGrid');
+  const uploadRow = $('communityUpload');
+  const uploadText = uploadRow.querySelector('span');
+  const btnUpload = uploadRow.querySelector('button');
   const postPanel = $('postPanel');
   const postForm = $('postForm');
   const postName = $('postName');
@@ -159,6 +162,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
       const { tracks } = await community.list(sort, searchEl.value.trim());
       if (token !== loadToken) return;
       renderList(tracks);
+      showWaiting();
       const note = modeNote();
       if (!tracks.length) {
         setStatus(sort === 'mine'
@@ -173,6 +177,28 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
       setStatus(`Could not load tracks: ${err.message}`, 'bad');
     }
   }
+
+  function showWaiting() {
+    const n = community.waiting();
+    uploadRow.hidden = !n;
+    uploadText.textContent = n === 1
+      ? 'One track you posted before is only on this device.'
+      : `${n} tracks you posted before are only on this device.`;
+    btnUpload.textContent = n === 1 ? 'Share it with everyone' : 'Share them with everyone';
+  }
+
+  btnUpload.addEventListener('click', async () => {
+    btnUpload.disabled = true;
+    let problem = '';
+    try {
+      await community.uploadWaiting();
+    } catch (err) {
+      problem = err.message;
+    }
+    btnUpload.disabled = false;
+    await loadList();
+    if (problem) setStatus(`Could not share every track: ${problem}`, 'bad');
+  });
 
   function renderList(tracks) {
     grid.innerHTML = '';
@@ -247,14 +273,13 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   }
 
   function renderDetail({ track, stats, leaderboard, recent }) {
-    const me = driverId();
     titleEl.textContent = track.name;
     const ideal = stats.bestSectors.every((t) => t != null) ? stats.bestSectors.reduce((a, b) => a + b, 0) : null;
     const lead = leaderboard[0]?.best;
     const rows = leaderboard.map((r, i) => `
-      <tr class="${r.driverId === me ? 'is-me' : ''}">
+      <tr class="${r.mine ? 'is-me' : ''}">
         <td class="rank">${i + 1}</td>
-        <td class="drv">${esc(r.driver)}${r.driverId === me ? ' <small>you</small>' : ''}</td>
+        <td class="drv">${esc(r.driver)}${r.mine ? ' <small>you</small>' : ''}</td>
         <td>${esc(carName(r.car))}</td>
         <td class="time">${fmt(r.best)}</td>
         ${[0, 1, 2].map((k) => {
