@@ -75,7 +75,7 @@ const lookBackEl = $('lookBack');
 const resCommunityEl = $('resCommunity');
 const soundSeg = $('soundSeg');
 const fpsSeg = $('fpsSeg');
-const fpsRow = $('fpsRow');
+const fpsCounter = $('fpsCounter');
 const fpsValueEl = $('fpsValue');
 const volumeEl = $('volume');
 const volumeValEl = $('volumeVal');
@@ -333,7 +333,7 @@ function applyFps(on) {
   fps.on = !!on;
   fps.since = 0;
   try { localStorage.setItem('tf-fps', fps.on ? 'on' : 'off'); } catch { /* noop */ }
-  fpsRow.hidden = !fps.on;
+  fpsCounter.hidden = !fps.on;
   fpsSeg.querySelectorAll('button').forEach((b) => {
     b.classList.toggle('is-active', (b.dataset.fps === 'on') === fps.on);
   });
@@ -1929,8 +1929,10 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) steerPa
 touchEl.addEventListener('contextmenu', (e) => e.preventDefault());
 $('btnTouchPause').addEventListener('click', () => handleEscape());
 $('btnTouchCamera').addEventListener('click', () => toggleCamera());
-window.addEventListener('pointerdown', () => audio.unlock(), true);
-window.addEventListener('touchstart', () => audio.unlock(), { capture: true, passive: true });
+// phones only allow sound when the finger goes up again, so listen for that too
+for (const type of ['pointerdown', 'touchstart', 'pointerup', 'touchend', 'click']) {
+  window.addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
+}
 
 function readInput() {
   return {
@@ -3440,6 +3442,7 @@ applyScenery(scenery);
 applyCollisionDamage(collisionDamage);
 applyHeadlights(headlights);
 applySound(soundOn, volume);
+audio.prepare();
 applyFps(fps.on);
 syncBoardPaint();
 party.restoreSession();

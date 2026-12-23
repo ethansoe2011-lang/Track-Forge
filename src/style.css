@@ -497,6 +497,26 @@ kbd:last-of-type { margin-right: 5px; }
 .look-back { top: 62px; opacity: 0; transition: opacity 0.1s; }
 .look-back.show { opacity: 1; }
 
+/* frames per second: top middle, always in the same place; its neighbours move down for it */
+.fps {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 6px;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+  padding: 2px 8px 3px;
+  background: rgba(19, 21, 23, 0.86);
+  font-size: 13px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.fps span { color: #c3c8cc; }
+.fps b { min-width: 2ch; font-weight: 600; text-align: right; }
+.fps:not([hidden]) ~ .party-hud { top: 36px; }
+.fps:not([hidden]) ~ .look-back { top: 74px; }
+
 /* the results panel replaces the race display */
 #hud:has(~ #results:not([hidden])) > :not(#minimap):not(.party-hud) { visibility: hidden; }
 
@@ -940,5 +960,23 @@ input::placeholder { color: #7b8288; }
 /* Very short screens: keep the lap panel clear of the steering buttons. */
 @media (max-height: 360px) {
   .is-touch .stat, .is-touch .lights-btn { padding-top: 1px; padding-bottom: 1px; }
-  .is-touch .laps:has(#fpsRow:not([hidden])) .stat-best { display: none; }
+}
+
+/* The FPS counter on small screens. */
+@media (max-height: 500px) {
+  .fps { top: 4px; }
+  .fps:not([hidden]) ~ .party-hud, .fps:not([hidden]) ~ .look-back { top: 34px; }
+  .is-touch .fps:not([hidden]) ~ .party-hud { top: 52px; }
+  .is-touch #hud .fps:not([hidden]) ~ .damage-report { top: 32px; }
+}
+/* beside the Pause button on the narrowest sideways phones */
+@media (max-height: 500px) and (max-width: 620px) {
+  .is-touch .fps { left: calc(50% - 22px); }
+}
+/* upright phones: the lap panel and the map fill the top, so everything moves down a little */
+@media (max-width: 720px) and (min-height: 501px) {
+  #hud:has(.fps:not([hidden])) { top: 20px; }
+  .fps { top: -16px; }
+  .fps:not([hidden]) ~ .party-hud { top: auto; }
+  .is-touch .fps:not([hidden]) ~ .party-hud { top: 178px; }
 }

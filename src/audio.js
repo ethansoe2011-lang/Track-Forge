@@ -88,21 +88,31 @@ export class GameAudio {
 
   /* ── Context lifecycle ─────────────────────────────────── */
 
-  unlock() {
-    if (!this.ctx) {
-      const AC = typeof globalThis !== 'undefined'
-        ? (globalThis.AudioContext || globalThis.webkitAudioContext)
-        : null;
-      if (!AC) return;
-      try {
-        this.ctx = new AC({ latencyHint: 'interactive' });
-      } catch (e) {
-        try { this.ctx = new AC(); } catch (e2) { this.ctx = null; return; }
-      }
-      this._buildGraph();
-      this._hookVisibility();
-      if (this._raceWanted) this._buildRace();
+  /* Opening the sound system takes about 90 ms and stops the game. Call this while the page
+     loads: it stays silent until unlock(), which the browser only allows on a click or a key. */
+  prepare() {
+    if (this.enabled) this._open();
+  }
+
+  _open() {
+    if (this.ctx) return true;
+    const AC = typeof globalThis !== 'undefined'
+      ? (globalThis.AudioContext || globalThis.webkitAudioContext)
+      : null;
+    if (!AC) return false;
+    try {
+      this.ctx = new AC({ latencyHint: 'interactive' });
+    } catch (e) {
+      try { this.ctx = new AC(); } catch (e2) { this.ctx = null; return false; }
     }
+    this._buildGraph();
+    this._hookVisibility();
+    if (this._raceWanted) this._buildRace();
+    return true;
+  }
+
+  unlock() {
+    if (!this._open()) return;
     if (this.enabled && !this._isHidden() && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
       const p = this.ctx.resume && this.ctx.resume();
       if (p && p.catch) p.catch(() => {});
