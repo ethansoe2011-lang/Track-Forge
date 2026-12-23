@@ -121,7 +121,9 @@ function summary(track, stats, me) {
   };
 }
 
-const publicRun = (r, me) => ({
+// only the site owner gets the id of a time: it is what a removal needs
+const publicRun = (r, me, owner) => ({
+  ...(owner ? { id: r.id } : {}),
   driver: r.driver,
   mine: isMine(r.driverId, me),
   best: r.best,
@@ -136,14 +138,15 @@ const publicRun = (r, me) => ({
    listTracks({ sort, q, me, limit }) -> [{ track, stats }]
    countTracks(), getTrack(id), insertTrack(track)
    trackDetails(id, { board, recent }) -> { stats, leaderboard, recent }
-   insertRun(run) -> { rank, of, personalBest, bestLap } */
+   insertRun(run) -> { rank, of, personalBest, bestLap }
+   deleteTrack(id), deleteRun(trackId, id) -> true when it was there */
 export function createCommunityApi(store) {
-  async function listTracks(query, me) {
+  async function listTracks(query, me, owner) {
     const sort = ['new', 'popular', 'mine'].includes(query.sort) ? query.sort : 'new';
     const q = clean(query.q, 40).toLowerCase();
-    if (sort === 'mine' && !me) return ok({ tracks: [] });
+    if (sort === 'mine' && !me) return ok({ tracks: [], owner });
     const list = await store.listTracks({ sort, q, me, limit: 120 });
-    return ok({ tracks: list.map(({ track, stats }) => summary(track, stats, me)) });
+    return ok({ tracks: list.map(({ track, stats }) => summary(track, stats, me)), owner });
   }
 
   async function postTrack(body) {
@@ -168,15 +171,16 @@ export function createCommunityApi(store) {
     return ok({ track: summary(track, null, track.authorId) }, 201);
   }
 
-  async function getTrack(id, me) {
+  async function getTrack(id, me, owner) {
     const track = await store.getTrack(id);
     if (!track) return bad('Track not found.', 404);
     const { stats, leaderboard: board, recent } = await store.trackDetails(id, { board: 50, recent: 8 });
     return ok({
       track: { ...summary(track, stats, me), layout: track.layout },
       stats,
-      leaderboard: board.map((r) => publicRun(r, me)),
-      recent: recent.map((r) => publicRun(r, me)),
+      leaderboard: board.map((r) => publicRun(r, me, owner)),
+      recent: recent.map((r) => publicRun(r, me, owner)),
+      owner,
     });
   }
 
@@ -191,18 +195,37 @@ export function createCommunityApi(store) {
     return ok(await store.insertRun(run), 201);
   }
 
-  /* method: 'GET' | 'POST'; path like '/api/tracks/abc'; query: plain object; body: parsed JSON */
-  return async function handle(method, path, query = {}, body = null) {
+  /* A driver can delete a track they posted. The site owner can delete every track. */
+  async function deleteTrack(id, me, owner) {
+    const track = await store.getTrack(id);
+    if (!track) return bad('Track not found.', 404);
+    if (!owner && !isMine(track.authorId, me)) return bad('Only the driver who posted this track can delete it.', 403);
+    await store.deleteTrack(id);
+    return ok({ deleted: true });
+  }
+
+  async function deleteRun(trackId, id, owner) {
+    if (!owner) return bad('Only the site owner can remove a lap time.', 403);
+    if (!(await store.deleteRun(trackId, id))) return bad('Lap time not found.', 404);
+    return ok({ deleted: true });
+  }
+
+  /* method: 'GET' | 'POST' | 'DELETE'; path like '/api/tracks/abc'; query: plain object; body: parsed JSON;
+     owner: true when the host has proved that the site owner sent this */
+  return async function handle(method, path, query = {}, body = null, { owner = false } = {}) {
     const parts = path.replace(/^\/api\/?/, '').split('/').filter(Boolean);
-    const me = idOk(query.me) ? query.me : null;
+    const id = method === 'DELETE' ? body?.me : query.me;
+    const me = idOk(id) ? id : null;
     try {
       if (parts[0] === 'health') return ok({ ok: true });
       if (parts[0] !== 'tracks') return bad('Not found.', 404);
       if (parts.length === 1) {
-        if (method === 'GET') return await listTracks(query, me);
+        if (method === 'GET') return await listTracks(query, me, owner);
         if (method === 'POST') return await postTrack(body);
       } else if (idOk(parts[1])) {
-        if (parts.length === 2 && method === 'GET') return await getTrack(parts[1], me);
+        if (parts.length === 2 && method === 'GET') return await getTrack(parts[1], me, owner);
+        if (parts.length === 2 && method === 'DELETE') return await deleteTrack(parts[1], me, owner);
+        if (parts.length === 4 && parts[2] === 'runs' && method === 'DELETE') return await deleteRun(parts[1], parts[3], owner);
         if (parts.length === 3 && parts[2] === 'runs' && method === 'POST') return await postRun(parts[1], body);
       }
       return bad('Not found.', 404);
@@ -247,6 +270,18 @@ export function createMemoryStore(data, save = () => {}) {
     async countTracks() { return data.tracks.length; },
     async getTrack(id) { return data.tracks.find((t) => t.id === id) || null; },
     async insertTrack(track) { data.tracks.push(track); save(data); },
+    async deleteTrack(id) {
+      data.tracks = data.tracks.filter((t) => t.id !== id);
+      data.runs = data.runs.filter((r) => r.trackId !== id);
+      save(data);
+    },
+    async deleteRun(trackId, id) {
+      const at = data.runs.findIndex((r) => r.trackId === trackId && r.id === id);
+      if (at < 0) return false;
+      data.runs.splice(at, 1);
+      save(data);
+      return true;
+    },
     async trackDetails(id, { board: boardSize, recent }) {
       const runs = runsFor(id);
       const board = leaderboard(runs);

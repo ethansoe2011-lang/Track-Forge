@@ -5,7 +5,8 @@
   "modules": [
     { "name": "worker.js", "type": "esm", "path": "server/worker.js" },
     { "name": "communityApi.js", "type": "esm", "path": "server/communityApi.js" },
-    { "name": "d1Store.js", "type": "esm", "path": "server/d1Store.js" }
+    { "name": "d1Store.js", "type": "esm", "path": "server/d1Store.js" },
+    { "name": "owner.js", "type": "esm", "path": "server/owner.js" }
   ],
   "assetsDirectory": "dist",
   "spa": true

@@ -561,6 +561,17 @@ export function createStage() {
       else pace.last = 0;
       post.render();
     },
+    /* Compile the shaders and send the pictures of something that is not on screen yet,
+       so its first frame does not make the game stop. */
+    warm(object) {
+      object.traverse((o) => {
+        const mat = o.material;
+        if (!mat || Array.isArray(mat)) return;
+        for (const v of Object.values(mat)) if (v?.isTexture && v.image) renderer.initTexture(v);
+      });
+      return post.warm(object);
+    },
+    rehearse: () => post.rehearse(),
     get drawScale() { return pace.scale; },
   };
 }

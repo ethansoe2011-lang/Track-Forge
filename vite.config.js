@@ -25,7 +25,7 @@ function communityServer() {
     if (!req.url || !req.url.startsWith('/api/')) return next();
     const url = new URL(req.url, 'http://local');
     let body = null;
-    if (req.method === 'POST') {
+    if (req.method === 'POST' || req.method === 'DELETE') {
       let raw = '';
       for await (const chunk of req) {
         raw += chunk;

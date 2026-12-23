@@ -5,6 +5,9 @@ node_modules/
 dist/
 freebuff-sites-build/
 
+# secrets
+owner-key*.txt
+
 # local runtime data
 data/
 .freebuff/

@@ -96,6 +96,19 @@ export function createPost(renderer, scene, camera) {
       target.setSize(w, h);
       mips.forEach((m, i) => m.setSize(Math.max(2, w >> (i + 2)), Math.max(2, h >> (i + 2))));
     },
+    // shaders depend on the target they draw into, so compile with the scene target set
+    async warm(object) {
+      renderer.setRenderTarget(target);
+      const done = renderer.compileAsync(object, camera, scene);
+      renderer.setRenderTarget(null);
+      await done;
+    },
+    // one frame that never reaches the screen
+    rehearse() {
+      renderer.setRenderTarget(target);
+      renderer.render(scene, camera);
+      renderer.setRenderTarget(null);
+    },
     get size() { return [target.width, target.height, target.samples]; },
     render() {
       renderer.setRenderTarget(target);

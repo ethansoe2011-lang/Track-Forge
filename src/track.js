@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   landMaterial, weather, buildTerrain, buildForest, buildWater, GrassField,
 } from './nature.js';
+import { joinParts } from './carkit.js';
 
 // the land shader is the dearest one: draw it after the cars, trees and walls that hide parts of it
 const LAND_ORDER = 5;
@@ -817,6 +818,7 @@ export class Track {
     this.group = new THREE.Group();
     this.group.name = 'circuit';
     this.build();
+    this.freeze();
   }
 
   /*
@@ -3246,6 +3248,18 @@ export class Track {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     this.group.add(mesh);
+  }
+
+  /* Nothing in the circuit moves after this: join its small parts, and stop three.js from
+     working out the same places again in every frame. */
+  freeze() {
+    const keep = new Set();
+    for (const name of ['grass', 'forest']) this.group.getObjectByName(name)?.traverse((o) => keep.add(o));
+    const live = new Set(Object.values(this).filter((v) => v?.isMaterial));
+    if (this.water) live.add(this.water.material);
+    joinParts(this.group, keep, { still: true, live, maxTris: 2500 });
+    this.group.updateMatrixWorld(true);
+    this.group.updateMatrixWorld = () => {};
   }
 
   dispose() {

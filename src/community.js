@@ -81,6 +81,20 @@ export const community = {
     return this.request('POST', `/api/tracks/${encodeURIComponent(id)}/runs`, {}, { ...run, driverId: driverId() });
   },
 
+  removeTrack(id) {
+    return this.request('DELETE', `/api/tracks/${encodeURIComponent(id)}`, {}, { me: driverId() });
+  },
+  /* For the site owner only; the server checks this, not the page. */
+  removeRun(trackId, id) {
+    return this.request('DELETE', `/api/tracks/${encodeURIComponent(trackId)}/runs/${encodeURIComponent(id)}`, {}, {});
+  },
+  ownerSignIn(key) {
+    return this.request('POST', '/api/owner', {}, { key });
+  },
+  ownerSignOut() {
+    return this.request('DELETE', '/api/owner', {}, {});
+  },
+
   /* Tracks that were posted while the site had no shared board. They are still on this device. */
   waiting() {
     return this.mode === 'online' ? readLocal().tracks.length : 0;

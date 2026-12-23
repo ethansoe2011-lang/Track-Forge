@@ -52,6 +52,7 @@ const settingsEl = $('settings');
 const qualitySeg = $('qualitySeg');
 const qualityHint = $('qualityHint');
 const btnResume = $('btnResume');
+const btnRestart = $('btnRestart');
 const homeMenuEl = $('homeMenu');
 const envSeg = $('envSeg');
 const envHint = $('envHint');
@@ -59,8 +60,6 @@ const aiSeg = $('aiSeg');
 const aiHint = $('aiHint');
 const diffSeg = $('diffSeg');
 const diffHint = $('diffHint');
-const pauseSeg = $('pauseSeg');
-const pauseHint = $('pauseHint');
 const lockHint = $('lockHint');
 const toolbarEl = $('toolbar');
 const itemCountEl = $('itemCount');
@@ -169,10 +168,16 @@ const party = new PartyManager({
   onParty: () => {
     updatePartyUI();
     refreshBoardState();
+    // the leader is gone, so the pause is now this driver's own
+    if (race.mode === 'paused' && race.held && !party.inParty()) {
+      race.held = false;
+      showPauseMenu();
+    }
   },
   onState: (state) => handlePartyState(state),
   onSettings: (settings) => handlePartySettings(settings),
   onRestart: () => handlePartyRestart(),
+  onPause: (on) => handlePartyPause(on),
   onStart: (payload) => handlePartyStart(payload),
   onError: (message) => {
     setPartyMessage(message);
@@ -245,11 +250,6 @@ const DAMAGE_NOTES = {
   off: 'No crash damage and no body damage. Cars still bump each other.',
 };
 
-const PAUSE_NOTES = {
-  on: 'Esc pauses the race.',
-  off: 'Esc does nothing during a race.',
-};
-
 // a phone starts on Medium; the player can still choose High
 const coarse = window.matchMedia('(pointer: coarse)');
 const DEFAULT_QUALITY = coarse.matches ? 'medium' : 'high';
@@ -259,7 +259,6 @@ let scenery = 'normal';
 let aiEnabled = true;
 let difficulty = 'normal';
 let collisionDamage = true;
-let escPause = true;
 try {
   quality = localStorage.getItem('apex-quality') || DEFAULT_QUALITY;
   environment = localStorage.getItem('apex-environment') || 'sunny';
@@ -267,7 +266,6 @@ try {
   aiEnabled = localStorage.getItem('apex-ai') !== 'off';
   difficulty = localStorage.getItem('apex-difficulty') || 'normal';
   collisionDamage = localStorage.getItem('apex-collision-damage') !== 'off';
-  escPause = localStorage.getItem('apex-esc-pause') !== 'off';
 } catch { /* noop */ }
 if (!DIFFICULTY[difficulty]) difficulty = 'normal';
 if (!QUALITY_NOTES[quality]) quality = DEFAULT_QUALITY;
@@ -393,19 +391,9 @@ function applyEnvironment(name, local = true) {
   if (local) broadcastPartySettings();
 }
 
-function applyEscPause(on, local = true) {
-  escPause = !!on;
-  if (local) try { localStorage.setItem('apex-esc-pause', escPause ? 'on' : 'off'); } catch { /* noop */ }
-  pauseSeg.querySelectorAll('button').forEach((b) => {
-    b.classList.toggle('is-active', (b.dataset.pause === 'on') === escPause);
-  });
-  pauseHint.textContent = PAUSE_NOTES[escPause ? 'on' : 'off'];
-  if (local) broadcastPartySettings();
-}
-
 /* Every race factor the party owner controls. */
 function partySettings() {
-  return { environment, scenery, aiEnabled, difficulty, collisionDamage, escPause };
+  return { environment, scenery, aiEnabled, difficulty, collisionDamage };
 }
 
 function broadcastPartySettings() {
@@ -425,7 +413,7 @@ function lockTrackControls() {
   const guest = isPartyGuest();
   toolbarEl.classList.toggle('is-locked', guest);
   lockHint.hidden = !guest;
-  toolbarEl.querySelectorAll('.tool, #hillSizeSeg button, #scenerySeg button, #envSeg button, #aiSeg button, #diffSeg button, #pauseSeg button, #damageSeg button')
+  toolbarEl.querySelectorAll('.tool, #hillSizeSeg button, #scenerySeg button, #envSeg button, #aiSeg button, #diffSeg button, #damageSeg button')
     .forEach((b) => { b.disabled = guest; });
   btnRandom.disabled = guest;
   btnClear.disabled = guest;
@@ -1573,6 +1561,8 @@ function setupWorld() {
 }
 
 function teardown() {
+  releaseParty();
+  race.held = false;
   clearRemoteCars();
   audio.stopRace();
   audio.updateRivals([]);
@@ -1957,7 +1947,6 @@ function startRace(fromParty = false) {
       collisionDamage,
       aiEnabled,
       difficulty,
-      escPause,
     });
   }
 }
@@ -1978,6 +1967,9 @@ function restartRace(fromParty = false) {
     }
     if (party.isHost()) party.broadcastRestart();
   }
+  // a restart also ends a pause, here and for the guests
+  race.held = false;
+  race.partyPaused = false;
   homeEl.hidden = true;
   settingsEl.hidden = true;
   partyPanel.hidden = true;
@@ -2068,8 +2060,12 @@ function showHome(hasResume) {
   menuEl.hidden = true;
   resultsEl.hidden = true;
   hud.hidden = true;
-  btnResume.hidden = !hasResume;
-  homeTitleEl.textContent = hasResume ? 'Paused' : 'Draw a circuit and race it';
+  if (hasResume) showPauseMenu();
+  else {
+    homeTitleEl.textContent = 'Draw a circuit and race it';
+    btnResume.hidden = btnRestart.hidden = true;
+    homeEl.classList.remove('is-held');
+  }
   homeEl.classList.toggle('is-paused', hasResume);
   if (hasResume) {
     homeCoverEl.style.opacity = '0';
@@ -2082,9 +2078,15 @@ function showHome(hasResume) {
   btnResume.focus({ preventScroll: true });
 }
 
+function showPauseMenu() {
+  homeTitleEl.textContent = race.held ? 'Paused by the party leader' : 'Paused';
+  btnResume.hidden = btnRestart.hidden = race.held;
+  homeEl.classList.toggle('is-held', race.held);
+}
+
 /* Up and Down walk through the buttons of the open home list; Enter presses one. */
 function moveMenuFocus(step) {
-  const list = [...(settingsEl.hidden ? homeMenuEl : settingsEl).querySelectorAll('button')].filter((b) => !b.hidden);
+  const list = [...(settingsEl.hidden ? homeMenuEl : settingsEl).querySelectorAll('button')].filter((b) => b.offsetParent);
   const at = list.indexOf(document.activeElement);
   const next = at < 0 ? (step > 0 ? 0 : list.length - 1) : (at + step + list.length) % list.length;
   list[next]?.focus();
@@ -2131,15 +2133,54 @@ function pauseRace() {
     goHome();
     return;
   }
+  stopForPause(false);
+  if (party.isHost()) {
+    race.partyPaused = true;
+    party.broadcastPause(true);
+  }
+}
+
+/* held: the party leader stopped the race, so this driver cannot start it again. */
+function stopForPause(held) {
   race.resumeMode = race.mode;
   race.mode = 'paused';
+  race.held = held;
   keys.clear();
   audio.setPaused(true);
   showHome(true);
 }
 
-function resumeRace() {
-  if (race.mode !== 'paused') return;
+/* The leader goes on, or leaves the paused race: the other drivers can drive again. */
+function releaseParty() {
+  if (!race.partyPaused) return;
+  race.partyPaused = false;
+  party.broadcastPause(false);
+}
+
+function handlePartyPause(on) {
+  if (party.isHost() || !race.track) return;
+  if (on && ['countdown', 'race', 'done'].includes(race.mode)) stopForPause(true);
+  else if (!on && race.mode === 'paused' && race.held) resumeRace(true);
+}
+
+/* Only the leader can pause a party race. A guest can still get out: a second press leaves the party. */
+let leaveAsk = 0;
+function guestPause() {
+  const now = performance.now();
+  if (now - leaveAsk < 3000) {
+    leaveAsk = 0;
+    party.leaveParty();
+    pauseRace();
+    return;
+  }
+  leaveAsk = now;
+  showToast('Only the party leader can pause. Press again to leave the party.', true, 3000);
+}
+
+function resumeRace(byLeader = false) {
+  if (race.mode !== 'paused' || (race.held && !byLeader)) return;
+  race.held = false;
+  releaseParty();
   race.mode = race.resumeMode || 'race';
   homeEl.hidden = true;
   settingsEl.hidden = true;
@@ -2178,11 +2219,8 @@ function handleEscape() {
   } else if (race.mode === 'home') {
     if (!settingsEl.hidden) closeSettings();
   } else {
-    if (!escPause) {
-      showToast('Esc pause is off', true, 1000);
-      return;
-    }
-    pauseRace();
+    if (isPartyGuest()) guestPause();
+    else pauseRace();
   }
 }
 
@@ -2205,7 +2243,8 @@ $('btnNew').addEventListener('click', () => {
   backToBoard();
 });
 btnDrive.addEventListener('click', () => startRace(false));
-btnResume.addEventListener('click', resumeRace);
+btnResume.addEventListener('click', () => resumeRace());
+btnRestart.addEventListener('click', () => restartRace());
 $('btnDraw').addEventListener('click', openBoard);
 $('btnHome').addEventListener('click', goHome);
 $('btnSettings').addEventListener('click', openSettings);
@@ -2241,12 +2280,6 @@ damageSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => {
     if (!guardTrackEdit()) return;
     applyCollisionDamage(btn.dataset.damage === 'on');
-  });
-});
-pauseSeg.querySelectorAll('button').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    if (!guardTrackEdit()) return;
-    applyEscPause(btn.dataset.pause === 'on');
   });
 });
 soundSeg.querySelectorAll('button').forEach((btn) => {
@@ -2807,7 +2840,6 @@ function handlePartySettings(settings) {
     applyDifficulty(settings.difficulty, false);
   }
   if (typeof settings.collisionDamage === 'boolean') applyCollisionDamage(settings.collisionDamage, false);
-  if (typeof settings.escPause === 'boolean') applyEscPause(settings.escPause, false);
 }
 
 function handlePartyRestart() {
@@ -2834,7 +2866,6 @@ function handlePartyStart(payload) {
   if (typeof payload.difficulty === 'string' && DIFFICULTY[payload.difficulty]) {
     applyDifficulty(payload.difficulty, false);
   }
-  if (typeof payload.escPause === 'boolean') applyEscPause(payload.escPause, false);
   lockTrackControls();
   worldPts = payload.pts.map((p) => new THREE.Vector3(p.x, 0, p.z));
   const frac = (u) => Number.isFinite(u) && u >= 0 && u < 1;
@@ -3125,6 +3156,7 @@ function updatePitHud() {
   }
 }
 
+let soundClock = 0;
 function updateRaceAudio(input) {
   const phys = race.phys;
   const ev = phys.events;
@@ -3137,17 +3169,22 @@ function updateRaceAudio(input) {
   if (gear !== race.gear && gear > 0 && race.gear > 0) audio.shift(gear > race.gear);
   race.gear = gear;
 
-  audio.updateCar({
-    speed: phys.speed,
-    rpm,
-    gear,
-    throttle: driving ? input.throttle : (race.mode === 'countdown' ? input.throttle : 0),
-    brake: input.brake,
-    slip: phys.air ? 0 : Math.min(1, phys.slip * Math.min(1, phys.speed / 14)),
-    offTrack: phys.offTrack,
-    air: phys.air,
-    boost: phys.boost > 0,
-  });
+  // 30 changes a second are enough for the ear; the sound engine glides between them
+  const now = performance.now();
+  if (now - soundClock > 28) {
+    soundClock = now;
+    audio.updateCar({
+      speed: phys.speed,
+      rpm,
+      gear,
+      throttle: driving ? input.throttle : (race.mode === 'countdown' ? input.throttle : 0),
+      brake: input.brake,
+      slip: phys.air ? 0 : Math.min(1, phys.slip * Math.min(1, phys.speed / 14)),
+      offTrack: phys.offTrack,
+      air: phys.air,
+      boost: phys.boost > 0,
+    });
+  }
 
   const wallHit = ev.hit > 1.5;
   if (wallHit) audio.impact(clamp(ev.hit / 26, 0.1, 1));
@@ -3195,13 +3232,16 @@ function update(dt) {
   if (race.mode === 'countdown') {
     race.countdown -= dt;
     const elapsed = 3.6 - race.countdown;
-    const stage = Math.floor(elapsed / 0.9);
+    const step = Math.floor(elapsed / 0.9);
 
-    if (stage !== race.stage) {
-      race.stage = stage;
-      if (stage < 3) {
-        showToast(String(3 - stage), false, 900);
-        audio.countdown(3 - stage);
+    if (step !== race.stage) {
+      race.stage = step;
+      if (step < 3) {
+        showToast(String(3 - step), false, 900);
+        audio.countdown(3 - step);
+        // the cars stand still now: a good moment to get the cockpit ready
+        if (step === 0) warmCockpit();
+        if (step === 2) rehearseCockpit();
       } else {
         showToast('Go', false, 800);
         audio.countdown(0);
@@ -3299,15 +3339,33 @@ function update(dt) {
 
   stage.update(dt);
   setCarDetail();
-  if (race.car) race.car.renderMirrors(stage.renderer, stage.scene, { low: 0, medium: 3, high: 2 }[quality] ?? 0);
+  if (race.car) race.car.renderMirrors(stage.renderer, stage.scene, mirrorRate());
   stage.render();
 }
+
+function warmCockpit() {
+  const root = race.car?.prepareCockpit();
+  if (root) stage.warm(root).catch(() => { /* the shaders then compile when they are first used */ });
+}
+
+/* The graphics chip only gets ready for a view when the view is really drawn: draw the
+   cockpit and its mirror once, out of sight, so the first look inside does not stop the game. */
+function rehearseCockpit() {
+  if (!race.car || race.car.cockpitShown) return;
+  race.car.setCockpit(true);
+  race.car.renderMirrors(stage.renderer, stage.scene, mirrorRate());
+  stage.rehearse();
+  race.car.setCockpit(false);
+}
+
+/* The mirror picture is drawn once per this many frames; 0 is off. */
+const mirrorRate = () => ({ low: 0, medium: 3, high: 2 }[quality] ?? 0);
 
 /* Cars far down the road drop the small wheel parts. */
 function setCarDetail() {
   const eye = stage.camera.position;
-  if (race.rivals) for (const rv of race.rivals.rivals) rv.car.setNear(rv.car.group.position.distanceToSquared(eye) < 2000);
-  for (const rc of remoteCars.values()) rc.car.setNear(rc.car.group.position.distanceToSquared(eye) < 2000);
+  if (race.rivals) for (const rv of race.rivals.rivals) rv.car.setDistance(rv.car.group.position.distanceTo(eye));
+  for (const rc of remoteCars.values()) rc.car.setDistance(rc.car.group.position.distanceTo(eye));
 }
 
 let prev = performance.now();
@@ -3343,7 +3401,6 @@ applyDifficulty(difficulty);
 applyEnvironment(environment);
 applyScenery(scenery);
 applyCollisionDamage(collisionDamage);
-applyEscPause(escPause, false);
 applyHeadlights(headlights);
 applySound(soundOn, volume);
 syncBoardPaint();
@@ -3355,6 +3412,7 @@ setTip('Drag a loop on the map, or press Random track');
 race.mode = 'home';
 showHome(false);
 requestAnimationFrame(frame);
+if (window.location.hash === '#owner') communityPanel.openOwner();
 
 // small debug handle for in-page checks; dev server only, stripped from builds
 if (import.meta.env.DEV) {
@@ -3368,7 +3426,6 @@ if (import.meta.env.DEV) {
     get aiEnabled() { return aiEnabled; },
     get difficulty() { return difficulty; },
     get collisionDamage() { return collisionDamage; },
-    get escPause() { return escPause; },
     get previewPx() { return previewPx; },
     get jumpsU() { return jumpsU; },
   };

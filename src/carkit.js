@@ -525,40 +525,96 @@ function wheelGeos(r, w, rim) {
 /* specs: [{ x, z, r, w, front }]; radius r and tyre width w in metres */
 const MAPS = ['map', 'normalMap', 'bumpMap', 'roughnessMap', 'metalnessMap', 'alphaMap', 'emissiveMap', 'aoMap'];
 
-/* Join the many small fixed parts of a finished car into one mesh for each material and
-   moving group. A car then needs a third of the draw calls and looks the same.
-   keep: meshes that other code still moves, hides or bends. */
-export function joinParts(root, keep) {
+/* A material that is only a colour with a roughness and a metalness, the same everywhere. */
+const isPlain = (mat) => mat.type === 'MeshStandardMaterial' && !mat.transparent && !mat.vertexColors && !mat.flatShading
+  && !mat.alphaTest && mat.emissive.getHex() === 0 && !MAPS.some((k) => mat[k]) && !Object.hasOwn(mat, 'onBeforeCompile');
+
+/* One material for many plain ones: colour, roughness and metalness come from the vertices. */
+function plainMaterial(like) {
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    side: like.side,
+    polygonOffset: like.polygonOffset,
+    polygonOffsetFactor: like.polygonOffsetFactor,
+    polygonOffsetUnits: like.polygonOffsetUnits,
+  });
+  mat.onBeforeCompile = (s) => {
+    s.vertexShader = `attribute vec2 surf;\nvarying vec2 vSurf;\n${s.vertexShader}`
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSurf = surf;');
+    s.fragmentShader = `varying vec2 vSurf;\n${s.fragmentShader}`
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;');
+  };
+  mat.customProgramCacheKey = () => 'plain-parts';
+  return mat;
+}
+
+const fill = (count, values) => {
+  const data = new Float32Array(count * values.length);
+  for (let i = 0; i < data.length; i++) data[i] = values[i % values.length];
+  return new THREE.BufferAttribute(data, values.length);
+};
+
+/* Join the many small fixed parts of a finished model, so it needs far fewer draw calls and
+   looks the same. Parts with a plain material join whatever their colour is; the others join
+   by material.
+   keep: meshes that other code still moves, hides or bends.
+   still: the whole model never moves, so parts of different groups can join too.
+   live: materials that other code changes later; they are never turned into vertex colours. */
+export function joinParts(root, keep, { still = false, live = null, maxTris = Infinity } = {}) {
+  root.updateMatrixWorld(true);
   const groups = new Map();
   root.traverse((o) => {
-    if (!o.isMesh || keep.has(o) || o.children.length || o.material.transparent || !o.visible) return;
+    if (!o.isMesh || o.isInstancedMesh || keep.has(o) || o.children.length || !o.visible) return;
+    if (Array.isArray(o.material) || o.material.transparent) return;
     const at = o.geometry.attributes;
     if (Object.keys(at).some((k) => !['position', 'normal', 'uv'].includes(k))) return;
-    o.updateMatrix();
-    if (o.matrix.determinant() < 0) return;
-    const uv = MAPS.some((k) => o.material[k]);
+    if ((o.geometry.index || at.position).count / 3 > maxTris) return;
+    const matrix = still ? o.matrixWorld : o.matrix;
+    if (matrix.determinant() < 0) return;
+    const mat = o.material;
+    const plain = isPlain(mat) && !live?.has(mat);
+    const uv = !plain && MAPS.some((k) => mat[k]);
     if (uv && !at.uv) return;
-    const key = `${o.parent.id}|${o.material.id}|${o.castShadow}|${o.receiveShadow}|${o.renderOrder}`;
-    if (!groups.has(key)) groups.set(key, { uv, list: [] });
+    const look = plain ? `plain|${mat.side}|${mat.polygonOffset ? mat.polygonOffsetFactor : 0}` : mat.id;
+    const key = `${still ? 0 : o.parent.id}|${look}|${o.castShadow}|${o.receiveShadow}|${o.renderOrder}`;
+    if (!groups.has(key)) groups.set(key, { plain, uv, list: [] });
     groups.get(key).list.push(o);
   });
-  for (const { uv, list } of groups.values()) {
+  const shared = new Map();
+  for (const { plain, uv, list } of groups.values()) {
     if (list.length < 2) continue;
     const bare = list.some((o) => !o.geometry.index);
     const geos = list.map((o) => {
       const g = bare && o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
       if (!uv) g.deleteAttribute('uv');
-      return g.applyMatrix4(o.matrix);
+      if (plain) {
+        const { color, roughness, metalness } = o.material;
+        const n = g.attributes.position.count;
+        g.setAttribute('color', fill(n, [color.r, color.g, color.b]));
+        g.setAttribute('surf', fill(n, [roughness, metalness]));
+      }
+      return g.applyMatrix4(still ? o.matrixWorld : o.matrix);
     });
     const geo = mergeGeometries(geos, false);
     if (!geo) continue;
     const [first] = list;
-    const mesh = new THREE.Mesh(geo, first.material);
+    let mat = first.material;
+    if (plain) {
+      const look = `${mat.side}|${mat.polygonOffset ? mat.polygonOffsetFactor : 0}`;
+      if (!shared.has(look)) shared.set(look, plainMaterial(mat));
+      mat = shared.get(look);
+    }
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.castShadow = first.castShadow;
     mesh.receiveShadow = first.receiveShadow;
     mesh.renderOrder = first.renderOrder;
-    first.parent.add(mesh);
-    for (const o of list) o.removeFromParent();
+    mesh.matrixAutoUpdate = false;
+    (still ? root : first.parent).add(mesh);
+    for (const o of list) {
+      o.removeFromParent();
+      o.geometry.dispose();
+    }
   }
 }
 
@@ -578,15 +634,15 @@ export function addWheels(ctx, specs, rim = {}) {
     const put = (geo, mat, parent = spin, shadow = false) => {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = shadow;
+      mesh.receiveShadow = parent === spin;
       parent.add(mesh);
       return mesh;
     };
-    const tire = put(set.tire, m.rubber, spin, true);
-    tire.receiveShadow = true;
+    put(set.tire, m.rubber, spin, true);
     if (rim.letters !== false) put(set.side, lettering);
     put(set.lip, m.rimLip);
     put(set.barrel, m.rimDark);
-    put(set.spoke, m.rimMat).receiveShadow = true;
+    put(set.spoke, m.rimMat);
     put(set.hub, m.rimMat);
     put(set.nuts, m.rimDark);
     const disc = put(g.disc, m.discMat, pivot);

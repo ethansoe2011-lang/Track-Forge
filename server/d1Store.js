@@ -92,6 +92,38 @@ export function createD1Store(db) {
       )).run();
     },
 
+    async deleteTrack(id) {
+      await db.batch([
+        await sql('DELETE FROM runs WHERE track_id = ?', id),
+        await sql('DELETE FROM bests WHERE track_id = ?', id),
+        await sql('DELETE FROM tracks WHERE id = ?', id),
+      ]);
+    },
+
+    /* Take one time out, then work out that driver's best and the track totals again. */
+    async deleteRun(trackId, id) {
+      const run = await first('SELECT driver_key FROM runs WHERE track_id = ? AND id = ?', trackId, id);
+      if (!run) return false;
+      const cols = 'id, track_id, driver_key, driver, driver_id, best, total, sectors, car, top_speed, created_at';
+      const from = (what) => `(SELECT ${what} FROM runs WHERE track_id = tracks.id)`;
+      const lead = (what) => `(SELECT ${what} FROM bests WHERE track_id = tracks.id ORDER BY best, created_at LIMIT 1)`;
+      await db.batch([
+        await sql('DELETE FROM runs WHERE id = ?', id),
+        await sql('DELETE FROM bests WHERE track_id = ? AND driver_key = ?', trackId, run.driver_key),
+        await sql(`INSERT INTO bests (${cols}) SELECT ${cols} FROM runs
+          WHERE track_id = ? AND driver_key = ? ORDER BY best, created_at LIMIT 1`, trackId, run.driver_key),
+        await sql(`UPDATE tracks SET runs = ${from('COUNT(*)')},
+            drivers = (SELECT COUNT(*) FROM bests WHERE track_id = tracks.id),
+            best_lap = ${lead('best')}, best_driver = ${lead('driver')},
+            s1 = ${from("MIN(json_extract(sectors, '$[0]'))")},
+            s2 = ${from("MIN(json_extract(sectors, '$[1]'))")},
+            s3 = ${from("MIN(json_extract(sectors, '$[2]'))")},
+            top_speed = ${from('MAX(top_speed)')}, best_race = ${from('MIN(total)')}
+          WHERE id = ?`, trackId),
+      ]);
+      return true;
+    },
+
     async trackDetails(id, { board, recent }) {
       const [t, avg, top, last] = await db.batch([
         await sql('SELECT * FROM tracks WHERE id = ?', id),

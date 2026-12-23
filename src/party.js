@@ -458,6 +458,8 @@ export class PartyManager {
       this.handlers.onSettings?.(msg.settings);
     } else if (msg.type === 'restart') {
       this.handlers.onRestart?.();
+    } else if (msg.type === 'pause') {
+      this.handlers.onPause?.(!!msg.on);
     } else if (msg.type === 'start' && msg.payload) {
       this.handlers.onStart?.(msg.payload);
     } else if (msg.type === 'closed') {
@@ -510,7 +512,7 @@ export class PartyManager {
     this._broadcast({ type: 'start', payload });
   }
 
-  /* Host-only race factors: environment, scenery, AI, difficulty, damage and Esc pause. */
+  /* Host-only race factors: environment, scenery, AI, difficulty and damage. */
   broadcastSettings(settings) {
     const p = this.party;
     if (!p || !p.isHost) return;
@@ -522,5 +524,12 @@ export class PartyManager {
     const p = this.party;
     if (!p || !p.isHost) return;
     this._broadcast({ type: 'restart' });
+  }
+
+  /* Host-only pause: the race stops, or goes on, for every driver. */
+  broadcastPause(on) {
+    const p = this.party;
+    if (!p || !p.isHost) return;
+    this._broadcast({ type: 'pause', on });
   }
 }

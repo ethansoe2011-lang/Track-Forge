@@ -117,6 +117,7 @@ export function drawTrackThumb(canvas, pts, opts = {}) {
 export function createCommunityPanel({ onRace, getDriverName, setDriverName, onClose = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const panel = $('communityPanel');
+  const panelCard = panel.querySelector('.party-card');
   const listView = $('communityList');
   const detailView = $('communityDetail');
   const titleEl = $('communityTitle');
@@ -125,6 +126,9 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   const searchEl = $('communitySearch');
   const statusEl = $('communityStatus');
   const grid = $('trackGrid');
+  const ownerForm = $('ownerForm');
+  const ownerKey = $('ownerKey');
+  const ownerRow = $('ownerRow');
   const uploadRow = $('communityUpload');
   const uploadText = uploadRow.querySelector('span');
   const btnUpload = uploadRow.querySelector('button');
@@ -159,8 +163,10 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
     const token = ++loadToken;
     setStatus('Loading tracks…');
     try {
-      const { tracks } = await community.list(sort, searchEl.value.trim());
+      const { tracks, owner } = await community.list(sort, searchEl.value.trim());
       if (token !== loadToken) return;
+      ownerRow.hidden = !owner;
+      if (owner) ownerForm.hidden = true;
       renderList(tracks);
       showWaiting();
       const note = modeNote();
@@ -177,6 +183,21 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
       setStatus(`Could not load tracks: ${err.message}`, 'bad');
     }
   }
+
+  ownerForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await community.ownerSignIn(ownerKey.value);
+      ownerKey.value = '';
+      await loadList();
+    } catch (err) {
+      setStatus(err.message, 'bad');
+    }
+  });
+  ownerRow.querySelector('button').addEventListener('click', async () => {
+    await community.ownerSignOut().catch((err) => setStatus(err.message, 'bad'));
+    loadList();
+  });
 
   function showWaiting() {
     const n = community.waiting();
@@ -272,7 +293,40 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
     detailView.prepend(back);
   }
 
-  function renderDetail({ track, stats, leaderboard, recent }) {
+  /* A removal cannot be undone, so the button asks once more before it acts. */
+  function removeButton(label, question, act) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn small-btn remove-btn';
+    btn.textContent = label;
+    let timer = 0;
+    const calm = () => {
+      clearTimeout(timer);
+      timer = 0;
+      btn.textContent = label;
+      btn.classList.remove('is-sure');
+    };
+    btn.addEventListener('click', async () => {
+      if (!timer) {
+        btn.textContent = question;
+        btn.classList.add('is-sure');
+        timer = setTimeout(calm, 4000);
+        return;
+      }
+      calm();
+      btn.disabled = true;
+      try {
+        await act();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = err.message;
+        setTimeout(calm, 4000);
+      }
+    });
+    return btn;
+  }
+
+  function renderDetail({ track, stats, leaderboard, recent, owner }) {
     titleEl.textContent = track.name;
     const ideal = stats.bestSectors.every((t) => t != null) ? stats.bestSectors.reduce((a, b) => a + b, 0) : null;
     const lead = leaderboard[0]?.best;
@@ -288,9 +342,10 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
           return `<td class="sec${top ? ' is-purple' : ''}">${t == null ? '—' : t.toFixed(3)}</td>`;
         }).join('')}
         <td class="gap">${i === 0 ? '—' : `+${(r.best - lead).toFixed(3)}`}</td>
+        ${owner ? `<td data-run="${esc(r.id)}"></td>` : ''}
       </tr>`).join('');
     const recentRows = recent.map((r) => `
-      <li><b>${esc(r.driver)}</b><span>${esc(carName(r.car))}</span><em>${fmt(r.best)}</em><i>${ago(r.createdAt)}</i></li>`).join('');
+      <li><b>${esc(r.driver)}</b><span>${esc(carName(r.car))}</span><em>${fmt(r.best)}</em><i>${ago(r.createdAt)}</i>${owner ? `<u data-run="${esc(r.id)}"></u>` : ''}</li>`).join('');
 
     detailView.innerHTML = `
       <div class="detail-top">
@@ -316,15 +371,29 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
       </div>
       <p class="eyebrow">Leaderboard</p>
       ${leaderboard.length ? `<div class="board-wrap"><table class="leaderboard">
-        <thead><tr><th>#</th><th>Driver</th><th>Car</th><th>Best lap</th><th>S1</th><th>S2</th><th>S3</th><th>Gap</th></tr></thead>
+        <thead><tr><th>#</th><th>Driver</th><th>Car</th><th>Best lap</th><th>S1</th><th>S2</th><th>S3</th><th>Gap</th>${owner ? '<th></th>' : ''}</tr></thead>
         <tbody>${rows}</tbody></table></div>` : '<p class="party-note">No times yet. Race it to set the first lap record.</p>'}
-      ${recent.length ? `<p class="eyebrow">Recent runs</p><ul class="recent-runs">${recentRows}</ul>` : ''}
+      ${recent.length ? `<p class="eyebrow">Recent runs</p><ul class="recent-runs${owner ? ' has-remove' : ''}">${recentRows}</ul>` : ''}
       <p class="party-note">${esc(modeNote())}</p>`;
     addBack();
     detailView.querySelector('.race-btn').addEventListener('click', () => {
       close(false);
       onRace(track);
     });
+    if (track.mine || owner) {
+      detailView.querySelector('.detail-meta').append(removeButton('Delete track', 'Delete it for everyone?', async () => {
+        await community.removeTrack(track.id);
+        showList();
+      }));
+    }
+    for (const cell of detailView.querySelectorAll('[data-run]')) {
+      cell.append(removeButton('Remove', 'Sure?', async () => {
+        await community.removeRun(track.id, cell.dataset.run);
+        const top = panelCard.scrollTop;
+        await openTrack(track.id);
+        panelCard.scrollTop = top;
+      }));
+    }
     const thumb = detailView.querySelector('.detail-thumb');
     requestAnimationFrame(() => drawTrackThumb(thumb, track.layout.pts, {
       jumps: track.layout.jumps, hills: track.layout.hills, boosts: track.layout.boosts, sectors: true, pad: 16,
@@ -342,6 +411,13 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   function open() {
     panel.hidden = false;
     showList();
+  }
+
+  /* The owner opens the page with #owner at the end of the address. */
+  function openOwner() {
+    open();
+    ownerForm.hidden = false;
+    ownerKey.focus();
   }
 
   function close(notify = true) {
@@ -414,6 +490,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
 
   return {
     open,
+    openOwner,
     close,
     openTrack,
     openPost,

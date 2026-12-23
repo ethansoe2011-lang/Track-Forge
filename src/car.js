@@ -717,6 +717,10 @@ export function createCar(paintHex, options = {}) {
   function setDamage(level, zones = null) {
     const d = Math.max(0, Math.min(1, Number(level) || 0));
     state.damage = d;
+    // nearly every frame brings the same damage as the frame before
+    const mark = zones ? `${d}|${zones.front}|${zones.rear}|${zones.fl}|${zones.fr}|${zones.rl}|${zones.rr}` : `${d}`;
+    if (mark === state.damageMark) return;
+    state.damageMark = mark;
     const zv = (k) => (zones && d > 0.001 ? Math.max(0, Math.min(1, Number(zones[k]) || 0)) : 0);
     const fl = zv('fl'), fr = zv('fr'), rl = zv('rl'), rr = zv('rr');
     const z = zones && d > 0.001
@@ -816,20 +820,21 @@ export function createCar(paintHex, options = {}) {
   ]);
   for (const g of [damageGroup, debris, beams]) g.traverse((o) => keep.add(o));
   for (const { obj } of detachables) keep.add(obj);
-  joinParts(group, keep);
   // the shell, the tyres and parts that can break off make the whole shadow outline
   const outline = new Set(ctx.shell);
   for (const { obj } of detachables) obj.traverse((o) => outline.add(o));
+  for (const w of wheels) w.pivot.traverse((o) => outline.add(o));
+  if (opts.body !== 'formula') group.traverse((o) => { if (o.isMesh && !outline.has(o)) o.castShadow = false; });
+  joinParts(group, keep);
+  // brakes and tyre letters
   const wheelDetail = [];
   for (const w of wheels) {
-    w.pivot.traverse((o) => {
-      if (!o.isMesh) return;
-      outline.add(o);
-      if (o.material !== m.rubber && o.material !== m.rimMat) wheelDetail.push(o);
-    });
+    w.pivot.traverse((o) => { if (o.isMesh && (o.parent === w.pivot || o.material.transparent)) wheelDetail.push(o); });
   }
-  if (opts.body !== 'formula') group.traverse((o) => { if (o.isMesh && !outline.has(o)) o.castShadow = false; });
-  let near = true;
+  // badges, plates and thin trims laid on the skin
+  const bodyDetail = group.children.filter((o) => o.isMesh && !keep.has(o) && !o.castShadow
+    && !o.material.transparent && (o.material.polygonOffset || o.material.map) && o.material.emissive?.getHex() === 0);
+  let detail = 2;
 
   /* ── In-car cockpit, built the first time the cockpit camera is used ── */
   let cockpit = null;
@@ -842,11 +847,13 @@ export function createCar(paintHex, options = {}) {
     eye: ctx.eye,
     spec: (CAR_BODIES.find((b) => b.id === opts.body) || CAR_BODIES[0]).spec,
     setBrake(on) { state.brake = on; },
-    // discs, bolts and tyre letters are smaller than a pixel on a car far down the road
-    setNear(on) {
-      if (on === near) return;
-      near = on;
-      for (const o of wheelDetail) o.visible = on;
+    // on a car far down the road, brakes and tyre letters are smaller than a pixel; farther still, so are the trims
+    setDistance(d) {
+      const want = d < 45 ? 2 : d < 150 ? 1 : 0;
+      if (want === detail) return;
+      detail = want;
+      for (const o of wheelDetail) o.visible = want > 1;
+      for (const o of bodyDetail) o.visible = want > 0;
     },
     setDamage,
     setPaint(hex) { for (const p of paints) p.color.set(hex); },
@@ -881,6 +888,14 @@ export function createCar(paintHex, options = {}) {
       // paint stripes and numbers sit on hidden shell panels: keep them out of the cabin
       for (const m of ctx.livery || []) m.visible = !on;
       return on && cockpit ? cockpit.eye : null;
+    },
+    get cockpitShown() { return !!cockpit?.root.visible; },
+    /* Build the cockpit before the camera needs it. Returns its root the first time only. */
+    prepareCockpit() {
+      if (cockpit) return null;
+      cockpit = buildCockpit(ctx);
+      cockpit.root.visible = false;
+      return cockpit.root;
     },
     // draws the view behind the car into the cockpit mirrors; every: 0 off, n = once per n frames
     renderMirrors(renderer, scene, every) {

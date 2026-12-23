@@ -22,6 +22,7 @@
 
       <nav class="home-menu" id="homeMenu">
         <button id="btnResume" class="home-btn" hidden>Resume race</button>
+        <button id="btnRestart" class="home-btn" hidden>Restart race</button>
         <button id="btnDraw" class="home-btn">Draw track</button>
         <button id="btnCommunity" class="home-btn">Community tracks</button>
         <button id="btnGarage" class="home-btn">Garage</button>
@@ -196,13 +197,6 @@
       </div>
       <p class="hint" id="diffHint"></p>
 
-      <p class="eyebrow tool-sep">Esc pause</p>
-      <div class="seg" id="pauseSeg">
-        <button type="button" data-pause="on" class="is-active">On</button>
-        <button type="button" data-pause="off">Off</button>
-      </div>
-      <p class="hint" id="pauseHint">On: Esc pauses the race. Off: Esc does nothing during a race.</p>
-
       <p class="eyebrow tool-sep">Collision damage</p>
       <div class="seg" id="damageSeg">
         <button type="button" data-damage="on" class="is-active">On</button>
@@ -330,6 +324,11 @@
         </div>
         <p id="communityStatus" class="form-msg"></p>
         <div id="communityUpload" class="upload-row" hidden><span></span><button type="button" class="btn small-btn"></button></div>
+        <form id="ownerForm" class="upload-row" hidden>
+          <label>Owner key <input id="ownerKey" type="password" autocomplete="current-password" /></label>
+          <button type="submit" class="btn small-btn">Sign in</button>
+        </form>
+        <div id="ownerRow" class="upload-row" hidden><span>Owner mode is on. Open a track to remove it or its lap times.</span><button type="button" class="btn small-btn">Sign out</button></div>
         <ul id="trackGrid" class="track-grid"></ul>
       </div>
 
