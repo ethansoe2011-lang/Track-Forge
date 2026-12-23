@@ -2048,7 +2048,7 @@ function startRace(fromParty = false) {
   if (garage.isOpen) garage.close(false);
   if (communityPanel.isOpen) communityPanel.close(false);
   communityPanel.closePost();
-  showToast('Loading track', true, 6000);
+  showToast('Loading track', true, 12000);
   startRaceAudio();
 
   if (!fromParty && party.isHost()) {
@@ -2073,8 +2073,9 @@ async function loadWorld() {
   race.loading = job;
   const mine = () => race.loading === job;
   try {
+    warmCockpit();
     // a slow device starts anyway after a while
-    await Promise.race([stage.prepare(mine), new Promise((r) => { setTimeout(r, 6000); })]);
+    await Promise.race([stage.prepare(mine, rehearseCockpit), new Promise((r) => { setTimeout(r, 12000); })]);
   } catch { /* the shaders then compile when they are first used */ }
   if (mine()) race.loading = null;
 }
@@ -3038,7 +3039,7 @@ function handlePartyStart(payload) {
   draft = [];
   btnDrive.disabled = false;
   startRace(true);
-  showToast('Party race', true, 6000);
+  showToast('Party race: loading track', true, 12000);
 }
 
 /* ── Camera + visuals ────────────────────────────────────── */
@@ -3427,9 +3428,6 @@ function update(real) {
       if (step < 3) {
         showToast(String(3 - step), false, 900);
         audio.countdown(3 - step);
-        // the cars stand still now: a good moment to get the cockpit ready
-        if (step === 0) warmCockpit();
-        if (step === 2) rehearseCockpit();
       } else {
         showToast('Go', false, 800);
         audio.countdown(0);

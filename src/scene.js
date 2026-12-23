@@ -705,7 +705,7 @@ export function createStage() {
     /* Get the whole world ready before the race: build every shader at once, then draw all of
        it a single time out of sight. Otherwise the game stops for a moment each time a new
        kind of object comes into view. */
-    async prepare(wanted) {
+    async prepare(wanted, also) {
       await this.warm(scene);
       if (!wanted()) return;
       const culled = [];
@@ -715,7 +715,9 @@ export function createStage() {
         culled.push(o);
       });
       post.rehearse();
+      also();
       for (const o of culled) o.frustumCulled = true;
+      this.render(false);
     },
     get drawScale() { return pace.scale; },
   };
