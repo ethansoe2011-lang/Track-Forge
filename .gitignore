@@ -7,6 +7,8 @@ freebuff-sites-build/
 
 # secrets
 owner-key*.txt
+.env
+.env.*
 
 # local runtime data
 data/
