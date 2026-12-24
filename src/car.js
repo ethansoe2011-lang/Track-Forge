@@ -4,6 +4,7 @@ import { aerofoil, BODIES, buildRoadCar } from './bodies.js';
 import {
   addWheels, beamBetween, joinParts, hitSide, hitTop, levelSide, loft, makeMaterials, normKeys, numberTexture, plate, stick,
 } from './carkit.js';
+import { runNow } from './steps.js';
 
 /* ── Garage catalogue ────────────────────────────────────── */
 
@@ -367,7 +368,10 @@ function applyLivery(ctx) {
 
 /* ── Factory ─────────────────────────────────────────────── */
 
-export function createCar(paintHex, options = {}) {
+export const createCar = (...args) => runNow(carSteps(...args));
+
+/* The car in small steps, see steps.js. */
+export function* carSteps(paintHex, options = {}) {
   const opts = {
     body: pickId(CAR_BODIES, options.body, 'gt'),
     rim: pickId(RIM_STYLES, options.rim, 'silver'),
@@ -398,10 +402,12 @@ export function createCar(paintHex, options = {}) {
     detach(obj, threshold) { detachables.push({ obj, threshold }); },
   };
 
+  yield;
   if (opts.body === 'formula') buildFormula(ctx);
-  else buildRoadCar(ctx, BODIES[opts.body]);
+  else yield* buildRoadCar(ctx, BODIES[opts.body]);
 
   if (opts.livery !== 'none') applyLivery(ctx);
+  yield;
 
   /* ── Crash damage: crumpled panels, scuffs, smoke and parts that break off ── */
   const damageGroup = new THREE.Group();
@@ -560,6 +566,7 @@ export function createCar(paintHex, options = {}) {
     );
   }
 
+  yield;
   // bonnet smoke that rises and fades; shown once the damage is heavy
   const smoke = new THREE.Group();
   const smokeMat = new THREE.SpriteMaterial({ color: 0x4a4d52, map: smokeTexture(), transparent: true, opacity: 0.4, depthWrite: false });
@@ -762,6 +769,7 @@ export function createCar(paintHex, options = {}) {
     damageGroup.visible = d > 0.001;
   }
 
+  yield;
   /* ── Headlights: brighter lamps, beams and a lit patch of road; real lights on request ── */
   // lamp positions come from the headlight meshes while the car still sits at the origin
   const lamps = [1, -1].map((s) => {
@@ -814,6 +822,7 @@ export function createCar(paintHex, options = {}) {
     for (const sp of spots) sp.intensity = on ? (state.night ? 105 : 50) : 0;
   };
 
+  yield;
   /* ── Fewer draw calls: join fixed parts, and drop what nobody sees from far away ── */
   const keep = new Set([
     ...ctx.shell, ...ctx.fpHide, ...ctx.livery, ...(ctx.roadCockpit?.hide || []), ...(ctx.mirrorPanes || []).map((p) => p.mesh),

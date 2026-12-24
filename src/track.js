@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { runNow, shared } from './steps.js';
 import {
-  landMaterial, weather, buildTerrain, buildForest, buildWater, GrassField,
+  natureSteps, landMaterial, weather, buildTerrain, buildForest, buildWater, GrassField,
 } from './nature.js';
 import { joinParts } from './carkit.js';
 
@@ -73,22 +74,30 @@ const natureNoise = (x, z) => smooth3(x + 300, 0.5, z + 300) * 0.65 + smooth3(x 
 
 let _maps = null;
 
-function canvasTex(w, h, draw, color = true) {
+function canvasTex(w, h, draw) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   draw(c.getContext('2d'), w, h);
+  return roadPicture(c);
+}
+
+function roadPicture(c) {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = 8;
-  if (color) t.colorSpace = THREE.SRGBColorSpace;
+  t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
 /* A road surface: stone chips in bitumen, soft rubbered lines, seams, repairs and worn paint.
    paint: 'edge' for circuit edge lines, 'mountain' adds the double yellow centre line. */
-function roadTex({ base = 74, tint = [1, 1, 1.01], wet = false, snow = false, paint = 'edge', cracks = 5 }) {
-  return canvasTex(1024, 1024, (g, w, h) => {
+function* roadTex({ base = 74, tint = [1, 1, 1.01], wet = false, snow = false, paint = 'edge', cracks = 5 }) {
+  const c = document.createElement('canvas');
+  const w = c.width = 1024;
+  const h = c.height = 1024;
+  const g = c.getContext('2d');
+  {
     const col = (v, a = 1) => `rgba(${v * tint[0] | 0},${v * tint[1] | 0},${v * tint[2] | 0},${a})`;
     // ellipse drawn with wrap along the road, so the tile has no visible joint
     const blot = (x, y, rx, ry, rgb, a) => {
@@ -120,6 +129,7 @@ function roadTex({ base = 74, tint = [1, 1, 1.01], wet = false, snow = false, pa
     }
     // stone chips
     for (let i = 0; i < 90000; i++) {
+      if (i % 2000 === 1999) yield;
       const v = base + (Math.random() - 0.42) * (wet ? 44 : 78);
       g.fillStyle = col(v, 0.28 + Math.random() * 0.4);
       const z = Math.random() < 0.9 ? 1.4 : 2.6;
@@ -167,7 +177,8 @@ function roadTex({ base = 74, tint = [1, 1, 1.01], wet = false, snow = false, pa
       line(0.482, 0.0095, yel);
       line(0.508, 0.0095, yel);
     }
-  });
+  }
+  return roadPicture(c);
 }
 
 /* Loose stone: rounded pebbles with a lit side and a shaded side. */
@@ -194,14 +205,14 @@ function gravelTex(tones, base) {
   });
 }
 
-function makeMaps() {
-  if (_maps) return _maps;
+const mapSteps = shared(function* paint() {
 
-  const asphalt = roadTex({ base: 76 });
-  const wetAsphalt = roadTex({ base: 44, wet: true, tint: [0.98, 1, 1.05] });
-  const snowRoad = roadTex({ base: 104, snow: true, tint: [0.97, 1, 1.05] });
+  const asphalt = yield* roadTex({ base: 76 });
+  const wetAsphalt = yield* roadTex({ base: 44, wet: true, tint: [0.98, 1, 1.05] });
+  const snowRoad = yield* roadTex({ base: 104, snow: true, tint: [0.97, 1, 1.05] });
   const gravel = gravelTex([[158, 142, 116], [140, 128, 108], [176, 162, 138], [122, 112, 98]], '#6f6350');
 
+  yield;
   const snow = canvasTex(512, 512, (g, w, h) => {
     g.fillStyle = '#dfe7f0';
     g.fillRect(0, 0, w, h);
@@ -218,6 +229,7 @@ function makeMaps() {
     }
   });
 
+  yield;
   const barrier = canvasTex(512, 128, (g, w, h) => {
     g.fillStyle = '#b4b8ba';
     g.fillRect(0, 0, w, h);
@@ -254,6 +266,7 @@ function makeMaps() {
     }
   });
 
+  yield;
   const crowd = canvasTex(256, 256, (g, w, h) => {
     g.fillStyle = '#22262a';
     g.fillRect(0, 0, w, h);
@@ -266,6 +279,7 @@ function makeMaps() {
     g.globalAlpha = 1;
   });
 
+  yield;
   const checker = canvasTex(128, 64, (g, w, h) => {
     const s = 16;
     for (let y = 0; y < h / s; y++) {
@@ -277,6 +291,7 @@ function makeMaps() {
   });
 
   // jump ramp deck: dark steel with orange chevrons pointing the way, hazard band at the lip
+  yield;
   const ramp = canvasTex(256, 512, (g, w, h) => {
     g.fillStyle = '#3c4147';
     g.fillRect(0, 0, w, h);
@@ -322,6 +337,7 @@ function makeMaps() {
     }
     g.restore();
   });
+  yield;
   const hazard = canvasTex(256, 64, (g, w, h) => {
     g.fillStyle = '#f2c230';
     g.fillRect(0, 0, w, h);
@@ -340,6 +356,7 @@ function makeMaps() {
   _maps = { asphalt, gravel, barrier, crowd, checker, wetAsphalt, snowRoad, snow, ramp, hazard };
 
   // Daytona textures
+  yield;
   _maps.daytonaCrowd = canvasTex(512, 512, (g, w, h) => {
     g.fillStyle = '#25292e';
     g.fillRect(0, 0, w, h);
@@ -388,6 +405,7 @@ function makeMaps() {
     }
   });
 
+  yield;
   _maps.daytonaWall = canvasTex(512, 128, (g, w, h) => {
     g.fillStyle = '#cfd3d6';
     g.fillRect(0, 0, w, h);
@@ -417,6 +435,7 @@ function makeMaps() {
     }
   });
 
+  yield;
   _maps.catchfence = canvasTex(256, 256, (g, w, h) => {
     g.clearRect(0, 0, w, h);
     // diagonal chain-link diamond weave
@@ -442,6 +461,7 @@ function makeMaps() {
     }
   });
 
+  yield;
   _maps.daytonaApron = canvasTex(256, 256, (g, w, h) => {
     g.fillStyle = '#53585e';
     g.fillRect(0, 0, w, h);
@@ -461,9 +481,10 @@ function makeMaps() {
   });
 
   // Mountain textures
-  _maps.mountainRoad = roadTex({ base: 80, tint: [1.01, 1, 0.98], paint: 'mountain', cracks: 9 });
-  _maps.wetMountainRoad = roadTex({ base: 46, wet: true, tint: [0.98, 1, 1.05], paint: 'mountain', cracks: 9 });
+  _maps.mountainRoad = yield* roadTex({ base: 80, tint: [1.01, 1, 0.98], paint: 'mountain', cracks: 9 });
+  _maps.wetMountainRoad = yield* roadTex({ base: 46, wet: true, tint: [0.98, 1, 1.05], paint: 'mountain', cracks: 9 });
 
+  yield;
   _maps.stoneWall = canvasTex(512, 256, (g, w, h) => {
     g.fillStyle = '#383633';
     g.fillRect(0, 0, w, h);
@@ -501,7 +522,7 @@ function makeMaps() {
   _maps.standCrowd.offset.set(0, 0.06);
 
   return _maps;
-}
+});
 
 /* ── Geometry builders ───────────────────────────────────── */
 
@@ -736,7 +757,10 @@ function pitTaper(x, lane) {
 
 export class Track {
   /* layout: { jumps, hills: [{ u, h }], boosts, scenery }; every position is a lap fraction */
-  constructor(worldPoints, halfWidth = 6.4, layout = {}) {
+  /* Use createTrack() or trackSteps(), which also build it. */
+  * make(worldPoints, halfWidth = 6.4, layout = {}) {
+    yield* natureSteps();
+    yield* mapSteps();
     const { jumps = [], hills = [], boosts = [], scenery = 'normal' } = layout;
     this.halfWidth = halfWidth;
     this.limit = halfWidth + 4.2;
@@ -763,7 +787,9 @@ export class Track {
     this.spacing = this.length / this.count;
     this.samples = [];
 
+    yield;
     for (let i = 0; i < this.count; i++) {
+      if (i % 100 === 99) yield;
       const u = i / this.count;
       const p = this.curve.getPointAt(u);
       const t = this.curve.getTangentAt(u).normalize();
@@ -794,7 +820,9 @@ export class Track {
     }
     this.outsideSide = area2 >= 0 ? 1 : -1;
     this.insideSide = -this.outsideSide;
+    yield;
     this.room = this.sideRoom();
+    yield;
     // keep scenery walls simple: Daytona opens its inner wall for the pit lane,
     // Mountain opens the outer stone parapet and cliff slope beside the lane
     const pitSides = this.scenery === 'daytona' ? [this.insideSide]
@@ -817,8 +845,10 @@ export class Track {
 
     this.group = new THREE.Group();
     this.group.name = 'circuit';
-    this.build();
+    yield* this.build();
+    yield;
     this.freeze();
+    return this;
   }
 
   /*
@@ -1486,8 +1516,8 @@ export class Track {
     return smooth;
   }
 
-  build() {
-    const maps = makeMaps();
+  * build() {
+    const maps = _maps;
     this.maps = maps;
     const samples = this.samples;
     const hw = this.halfWidth;
@@ -1500,7 +1530,7 @@ export class Track {
       snowLine: isMountain ? 165 : isDaytona ? 900 : 205,
       forest: isDaytona ? 0.9 : 1,
     });
-    this.terrain = buildTerrain(this, isMountain
+    this.terrain = yield* buildTerrain(this, isMountain
       ? { base: -90, amp: 860, near: 150, far: 900, roll: 0, radius: 3000, floorCut: 0.17, material: this.groundMat }
       : { base: 0, amp: isDaytona ? 210 : 560, near: 130, far: 1150, roll: 9, radius: 3000, floorCut: isDaytona ? 0.2 : 0.2, material: this.groundMat });
     this.terrain.mesh.renderOrder = LAND_ORDER;
@@ -1517,6 +1547,7 @@ export class Track {
     road.receiveShadow = true;
     this.group.add(road);
 
+    yield;
     // pit lane, its markings and the pit wall between it and the track
     this.buildPitLane(hw);
 
@@ -1536,8 +1567,10 @@ export class Track {
       this.group.add(mesh);
     }
 
+    yield;
     this.buildJumps(maps);
     this.buildBoosts();
+    yield;
 
     this.gravelMat = new THREE.MeshStandardMaterial({
       map: isMountain ? maps.mountainShoulder : isDaytona ? maps.daytonaApron : maps.gravel,
@@ -1573,6 +1606,7 @@ export class Track {
       }
     }
 
+    yield;
     const room = this.room;
     if (!isMountain) {
       this.grassSkirtMat = landMaterial({ side: THREE.DoubleSide, mow: isDaytona ? 7 : 0 });
@@ -1611,6 +1645,7 @@ export class Track {
       this.grassSkirtMat = null;
     }
 
+    yield;
     // barriers (normal scenery uses sponsor walls; daytona/mountain build their own)
     if (this.scenery === 'normal') {
       const barrierMat = new THREE.MeshStandardMaterial({
@@ -1660,6 +1695,7 @@ export class Track {
       }
     }
 
+    yield;
     // start line + gantry
     const start = samples[0];
     const startGroup = new THREE.Group();
@@ -1750,7 +1786,8 @@ export class Track {
 
     this.group.add(startGroup);
 
-    this.addScenery(samples, hw, sampleLen);
+    yield;
+    yield* this.addScenery(samples, hw, sampleLen);
   }
 
   /* The pit lane surface, its markings and the pit wall that keeps it apart from the track. */
@@ -1943,20 +1980,20 @@ export class Track {
     }
   }
 
-  addScenery(samples, hw, sampleLen) {
+  * addScenery(samples, hw, sampleLen) {
     if (this.scenery === 'daytona') {
-      this.addDaytona(samples, hw, sampleLen);
+      yield* this.addDaytona(samples, hw, sampleLen);
       return;
     }
     if (this.scenery === 'mountain') {
-      this.addMountain(samples, hw, sampleLen);
+      yield* this.addMountain(samples, hw, sampleLen);
       return;
     }
-    this.addNormalScenery(samples, hw, sampleLen);
+    yield* this.addNormalScenery(samples, hw, sampleLen);
   }
 
-  addNormalScenery(samples, hw, sampleLen) {
-    const maps = makeMaps();
+  * addNormalScenery(samples, hw, sampleLen) {
+    const maps = _maps;
 
     // trees
     const distToTrack = (x, z) => {
@@ -1984,6 +2021,7 @@ export class Track {
     let guard = 0;
     // detailed trees in loose groves near the circuit
     while (near.length < 250 && guard++ < 14000) {
+      if (guard % 100 === 0) yield;
       const i = Math.floor(Math.random() * this.count);
       const a = samples[i];
       const side = Math.random() < 0.5 ? 1 : -1;
@@ -1996,8 +2034,9 @@ export class Track {
       const kind = grove(x * 0.009 + 40, z * 0.009 + 40) > 0.47 ? 'oak' : 'fir';
       near.push({ x, y: this.groundAt(x, z), z, kind, scale: (kind === 'oak' ? 0.8 : 0.85) + Math.random() * 0.75 });
     }
-    this.plantWoods(far, 15000, { from: hw + 70, treeLine: 200, oak: 0.3 });
+    yield* this.plantWoods(far, 15000, { from: hw + 70, treeLine: 200, oak: 0.3 });
 
+    yield;
     // grandstand: local +Z faces the track, rows climb away from it
     if (standSpot) this.addGrandstand(standSpot, hw, maps);
 
@@ -2051,9 +2090,11 @@ export class Track {
       }
     }
 
+    yield;
     // pit building behind the pit lane
     if (pitSpot) this.addPitBuilding(pitSpot, hw);
 
+    yield;
     // shrubs close to the circuit
     const shrubs = [];
     let bushGuard = 0;
@@ -2070,9 +2111,10 @@ export class Track {
       if (distToTrack(x, z) < hw + 11.5 || this.inFootprint(x, z, 2)) continue;
       shrubs.push({ x, y: this.vergeY(idx, side, dist), z, scale: 0.8 + Math.random() * 1.3 });
     }
-    this.group.add(buildForest({ near, far, shrubs }));
-    this.addGrass();
+    this.group.add(yield* buildForest({ near, far, shrubs }));
+    yield* this.addGrass();
 
+    yield;
     // floodlights so evening and bad-weather races read well
     this.addFloodlights(samples, hw);
 
@@ -2303,8 +2345,8 @@ export class Track {
     }
   }
 
-  addDaytona(samples, hw) {
-    const maps = makeMaps();
+  * addDaytona(samples, hw) {
+    const maps = _maps;
     const outSide = this.outsideSide;
     const inSide = this.insideSide;
     const lim = this.limit;
@@ -2333,6 +2375,7 @@ export class Track {
       railMat,
     ));
 
+    yield;
     // outer taller SAFER barrier + coping rail (clear of the pit lane)
     const outLat = this.sideLatArray(outSide);
     const outWall = new THREE.Mesh(wall(samples, outLat, 1.32, 0.36, this.length / 4, outSide < 0), wallMat);
@@ -2344,6 +2387,7 @@ export class Track {
       railMat,
     ));
 
+    yield;
     // curved catchfence above the entire outer SAFER wall
     const stride = Math.max(1, Math.floor(this.count / 340));
     const sliceIds = [];
@@ -2378,6 +2422,7 @@ export class Track {
     });
     this.group.add(new THREE.Mesh(fenceGeo, fenceMat));
 
+    yield;
     // curved steel catchfence posts along the outer wall
     const postStep = Math.max(1, Math.round(6 / this.spacing));
     const postSpots = [];
@@ -2417,6 +2462,7 @@ export class Track {
     });
     this.group.add(postLoMesh, postHiMesh);
 
+    yield;
     // continuous 3-tier Daytona mega-grandstands wrapping around the entire outside
     const reach = this.computeSafeReach(outSide, 46, 24);
     const standScale = new Float32Array(this.count);
@@ -2444,6 +2490,7 @@ export class Track {
       (i, s) => ({ lat: lim + 3.2 * standScale[i], y: s.p.y + 1.5 * standScale[i] }),
       1 / 12, 0, 1,
     );
+    yield;
     // lower seating deck
     this.appendSweptStrip(
       crowdPos, crowdUv, crowdIdx, sliceIds, outSide,
@@ -2464,6 +2511,7 @@ export class Track {
       (i, s) => ({ lat: lim + 16.8 * standScale[i], y: s.p.y + 11.6 * standScale[i] }),
       1 / 12, 0, 1,
     );
+    yield;
     // middle seating deck
     this.appendSweptStrip(
       crowdPos, crowdUv, crowdIdx, sliceIds, outSide,
@@ -2490,6 +2538,7 @@ export class Track {
       (i, s) => ({ lat: lim + 30.7 * standScale[i], y: s.p.y + 24.9 * standScale[i] }),
       1 / 16, 0, 1,
     );
+    yield;
     // upper seating deck
     this.appendSweptStrip(
       crowdPos, crowdUv, crowdIdx, sliceIds, outSide,
@@ -2554,6 +2603,7 @@ export class Track {
     buildMesh(glassPos, glassUv, glassIdx, glassMat, false);
     buildMesh(trimPos, trimUv, trimIdx, trimMat, false);
 
+    yield;
     // stadium light towers along the top rim of the upper grandstand
     this.lampMat = new THREE.MeshStandardMaterial({
       color: 0x24272b,
@@ -2598,6 +2648,7 @@ export class Track {
       this.group.add(mastMesh, rackMesh, bulbMesh);
     }
 
+    yield;
     // infield structures: pit garages + giant painted Daytona-style turf emblem
     this.footprints = [];
     const pitSpot = this.placePitBuilding(hw);
@@ -2651,14 +2702,15 @@ export class Track {
       this.group.add(logoMesh);
     }
 
+    yield;
     // woods beyond the stadium rim
     const far = [];
-    this.plantWoods(far, 3000, { from: hw + 130, treeLine: 400, oak: 0.7 });
-    this.group.add(buildForest({ far }));
+    yield* this.plantWoods(far, 3000, { from: hw + 130, treeLine: 400, oak: 0.7 });
+    this.group.add(yield* buildForest({ far }));
   }
 
-  addMountain(samples, hw) {
-    const maps = makeMaps();
+  * addMountain(samples, hw) {
+    const maps = _maps;
     const outSide = this.outsideSide;
     const inSide = this.insideSide;
     const lim = this.limit;
@@ -2707,6 +2759,7 @@ export class Track {
     stoneMesh.receiveShadow = true;
     this.group.add(stoneMesh);
 
+    yield;
     // 2. Compute safe reaches on cliff wall (inside) and plunging valley slope (outside)
     const outReach = this.computeSafeReach(outSide, 118, 24);
     const inReach = this.computeSafeReach(inSide, 62, 22);
@@ -2715,6 +2768,7 @@ export class Track {
     for (let i = 0; i < n; i += stride) sliceIds.push(i);
     const m = sliceIds.length;
 
+    yield;
     // 3. Plunging cliff drop-off slope on outsideSide
     const slopeRows = 20;
     const slopePos = new Float32Array((m + 1) * (slopeRows + 1) * 3);
@@ -2772,6 +2826,7 @@ export class Track {
     slopeMesh.renderOrder = LAND_ORDER;
     this.group.add(slopeMesh);
 
+    yield;
     // 4. Towering craggy granite cliff wall & mountain massif on insideSide
     const cliffRows = 30;
     const cliffPos = new Float32Array((m + 1) * (cliffRows + 1) * 3);
@@ -2854,6 +2909,7 @@ export class Track {
     cliffMesh.receiveShadow = true;
     this.group.add(cliffMesh);
 
+    yield;
     // 5. Scenic rock-cut tunnel on a clear straight/gentle section away from start & jumps
     this.lampMat = new THREE.MeshStandardMaterial({
       color: 0x302418,
@@ -2981,6 +3037,7 @@ export class Track {
       }
     }
 
+    yield;
     // 6. Roadside reflective bollards along the stone parapet for evening/rain visibility
     const bollardStep = Math.max(1, Math.round(24 / this.spacing));
     const bollards = [];
@@ -3008,6 +3065,7 @@ export class Track {
     refMesh.instanceMatrix.needsUpdate = true;
     this.group.add(postMesh, refMesh);
 
+    yield;
     // 7. Firs along the cliff crest and down the drop, thinning out where rock is bare
     const near = [];
     const shrubs = [];
@@ -3044,9 +3102,10 @@ export class Track {
       shrubs.push({ ...p, scale: 0.6 + Math.random() * 1.1 });
     }
     const far = [];
-    this.plantWoods(far, 15000, { from: 175, treeLine: 140, oak: 0.03, floor: -80 });
-    this.group.add(buildForest({ near, far, shrubs }));
+    yield* this.plantWoods(far, 15000, { from: 175, treeLine: 140, oak: 0.03, floor: -80 });
+    this.group.add(yield* buildForest({ near, far, shrubs }));
 
+    yield;
     // rough grass on the first metres of the drop, just past the wall
     const chunks = [];
     for (let k = 0; k < m; k += 12) {
@@ -3064,6 +3123,7 @@ export class Track {
     this.grass = new GrassField(chunks, { height: 0.5 });
     this.group.add(this.grass.group);
 
+    yield;
     // 8. A lake fills the valley between the road and the peaks
     this.water = buildWater(2900, -82, this.terrain.centre);
     this.group.add(this.water);
@@ -3087,10 +3147,11 @@ export class Track {
   }
 
   /* Scatter far trees over the hills: thick on gentle slopes, none on rock, snow or water. */
-  plantWoods(out, count, { from, treeLine, oak, floor = -1e4 }) {
+  * plantWoods(out, count, { from, treeLine, oak, floor = -1e4 }) {
     const T = this.terrain;
     let guard = 0;
     while (out.length < count && guard++ < count * 5) {
+      if (guard % 250 === 0) yield;
       const a = Math.random() * Math.PI * 2;
       const r = Math.pow(Math.random(), 0.72) * (T.reach + 1250);
       const x = T.centre.x + Math.cos(a) * r;
@@ -3111,7 +3172,7 @@ export class Track {
   }
 
   /* Standing grass from the barriers out over the banks, denser close to the road. */
-  addGrass() {
+  * addGrass() {
     const chunks = [];
     const step = Math.max(1, Math.round(26 / this.spacing));
     const start = this.limit + 0.55;
@@ -3119,6 +3180,7 @@ export class Track {
       const v = this.verges[side];
       if (!v) continue;
       for (let i0 = 0; i0 < this.count; i0 += step) {
+        yield;
         const spots = [];
         for (let i = i0; i < Math.min(this.count, i0 + step); i++) {
           const s = this.samples[i];
@@ -3282,6 +3344,7 @@ export class Track {
   }
 }
 
-export function createTrack(worldPoints, halfWidth, layout = {}) {
-  return new Track(worldPoints, halfWidth, layout);
-}
+/* The track in small steps, see steps.js. */
+export const trackSteps = (worldPoints, halfWidth, layout = {}) => new Track().make(worldPoints, halfWidth, layout);
+
+export const createTrack = (...args) => runNow(trackSteps(...args));

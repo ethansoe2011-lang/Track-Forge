@@ -1,4 +1,13 @@
-import Peer from 'peerjs';
+
+/* The library for the connections is fetched when somebody opens the party screen. */
+let Peer = null;
+export const loadPeer = async () => {
+  try {
+    Peer ||= (await import('peerjs')).default;
+  } catch {
+    throw new Error('Could not load the party connection. Reload the page and try again.');
+  }
+};
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'trackforge-party-';
@@ -247,8 +256,9 @@ export class PartyManager {
 
   /* ── Host ─────────────────────────────────────────────── */
 
-  createParty() {
-    if (!this.session) return Promise.reject(new Error('Log in first.'));
+  async createParty() {
+    if (!this.session) throw new Error('Log in first.');
+    await loadPeer();
     this.leaveParty();
     const code = newPartyCode();
     const peerId = `${PEER_PREFIX}${code}-host`;
@@ -364,10 +374,11 @@ export class PartyManager {
 
   /* ── Guest ────────────────────────────────────────────── */
 
-  joinParty(rawCode) {
-    if (!this.session) return Promise.reject(new Error('Log in first.'));
+  async joinParty(rawCode) {
+    if (!this.session) throw new Error('Log in first.');
     const code = cleanCode(rawCode);
-    if (code.length !== 5) return Promise.reject(new Error('Enter the 5-letter party code.'));
+    if (code.length !== 5) throw new Error('Enter the 5-letter party code.');
+    await loadPeer();
     this.leaveParty();
 
     const peer = new Peer(undefined, { debug: 0, config: ICE });

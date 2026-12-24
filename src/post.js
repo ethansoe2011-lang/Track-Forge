@@ -109,6 +109,22 @@ export function createPost(renderer, scene, camera) {
       renderer.compile(object, camera, scene);
       renderer.setRenderTarget(null);
     },
+    // for the reflections, which are pictures of a scene of their own
+    compileFor(other) { this.intoTexture(() => renderer.compile(other, camera)); },
+    intoTexture(compile) {
+      renderer.setRenderTarget(small);
+      compile();
+      renderer.setRenderTarget(null);
+    },
+    // the passes of render()
+    compilePasses() {
+      for (const material of bloom.enabled ? [final, bright, down, up] : [final]) {
+        quad.material = material;
+        renderer.setRenderTarget(material === final ? null : mips[0]);
+        renderer.compile(quad._mesh, camera);
+      }
+      renderer.setRenderTarget(null);
+    },
     // one frame that never reaches the screen
     rehearse() {
       renderer.setRenderTarget(target);

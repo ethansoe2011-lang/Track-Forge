@@ -190,6 +190,8 @@ kbd:last-of-type { margin-right: 5px; }
 }
 .settings > * { flex-shrink: 0; }
 .setting-group { display: flex; flex-direction: column; gap: 9px; width: 100%; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.setting-row .seg { width: 150px; flex: none; }
 .settings .hint { min-height: 18px; }
 @media (max-height: 840px) {
   .home-main:has(.settings:not([hidden])) .home-title { display: none; }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { createTrack } from './track.js';
-import { createCar, CAR_BODIES } from './car.js';
+import { trackSteps } from './track.js';
+import { carSteps, CAR_BODIES } from './car.js';
+import { runSlowly } from './steps.js';
 
 /* The scene behind the home menu: the player's own car parked on a small
    circuit, filmed by a slow camera that cuts between a few fixed shots. */
@@ -67,11 +68,37 @@ export function createShowcase(stage, cover) {
     track = null;
   }
 
-  function show({ scenery, environment, quality, paint, config, night }) {
+  function enter() {
+    if (!shown) {
+      stage.scene.add(group);
+      clock = 0;
+      shown = true;
+    }
+    stage.setSunTarget(car.group.position);
+    const { centre, radius } = track.area;
+    stage.setBounce(0);
+    stage.setShadeArea(centre, radius, () => [car?.group]);
+  }
+
+  /* Build the scene without stopping the page, then get it ready. A newer call, hide() or
+     dispose() takes over from an older one. */
+  async function show(want) {
+    const now = JSON.stringify(want);
+    if (job?.now === now) { // done, or on its way
+      if (job.built) enter();
+      return;
+    }
+    const mine = { now };
+    job = mine;
+    const wanted = () => job === mine;
+    ready = false;
+    const { scenery, environment, quality, paint, config, night } = want;
     if (key.scenery !== scenery || !track) {
-      dropTrack();
       // the ramp and the boost pad are there to get them ready for a race, far from the camera
-      track = createTrack(LOOP, 6.4, { scenery, jumps: [0.5], boosts: [0.4] });
+      const next = await runSlowly(trackSteps(LOOP, 6.4, { scenery, jumps: [0.5], boosts: [0.4] }), wanted);
+      if (!next) return;
+      dropTrack();
+      track = next;
       group.add(track.group);
       key.scenery = scenery;
       // a sample on the start straight, a few metres before the line
@@ -85,8 +112,10 @@ export function createShowcase(stage, cover) {
 
     const carKey = JSON.stringify([paint, config]);
     if (key.car !== carKey || !car) {
+      const next = await runSlowly(carSteps(paint, config), wanted);
+      if (!next) return;
       dropCar();
-      car = createCar(paint, config);
+      car = next;
       // as many lights as in a race, so both use the same shaders
       car.addLampLights();
       group.add(car.group);
@@ -101,27 +130,14 @@ export function createShowcase(stage, cover) {
     car.group.updateMatrixWorld(true);
     car.update(0.016, 0, -0.28);
 
-    if (!shown) {
-      stage.scene.add(group);
-      clock = 0;
-      shown = true;
-    }
-    stage.setSunTarget(car.group.position);
-    const { centre, radius } = track.area;
-    stage.setBounce(0);
-    stage.setShadeArea(centre, radius, () => [car?.group]);
-    prepare(lookOf(scenery, quality), environment);
+    mine.built = true;
+    enter();
+    prepare(lookOf(scenery, quality), wanted);
   }
 
   /* While the player reads the menu or draws: get the graphics chip ready, first for this
      scene, then for the rest of a race. */
-  async function prepare(look, environment) {
-    const now = [look, environment, key.car].join();
-    if (job?.now === now) return; // done, or on its way
-    const mine = { now };
-    job = mine;
-    const wanted = () => job === mine;
-    ready = false;
+  async function prepare(look, wanted) {
     if (!await stage.prepareSlowly(stage.scene, wanted)) return;
     ready = true;
     clock = 0;
@@ -153,8 +169,8 @@ export function createShowcase(stage, cover) {
       const name = `${look}:${body}${own ? ':cabin' : ''}`;
       if (known.has(name)) continue;
       await rest();
-      if (!wanted()) return;
-      const extra = createCar('#808488', { body });
+      const extra = await runSlowly(carSteps('#808488', { body }), wanted);
+      if (!extra) return;
       extra.group.position.set(0, -400, 0);
       if (own) {
         extra.prepareCockpit();
@@ -172,6 +188,7 @@ export function createShowcase(stage, cover) {
   }
 
   function hide() {
+    if (job && !job.built) job = null;
     if (!shown) return;
     shown = false;
     stage.scene.remove(group);

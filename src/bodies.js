@@ -4,6 +4,7 @@ import {
   addWheels, chip, hitFront, hitRear, hitSide, hitTop, levelFront, levelSide, lune, makeKit, onFront, onRear, onSide,
   onTop, plate, projector, ribbon, ribbonHits, rimLine, strut, surfGeo, tipPipe,
 } from './carkit.js';
+import { shared } from './steps.js';
 
 /* ── Road cars ───────────────────────────────────────────────
    A body is described the way a designer draws it: lines that run from tail to nose
@@ -80,7 +81,7 @@ const BODY_COUNTS = [2, 2, 5, 5, 5, 6, 6, 7];
 const CAB_COUNTS = [3, 6, 6, 9];
 
 /* Turn a body description into its outer skin, glasshouse and measuring functions. */
-function buildShell(B) {
+function* buildShell(B) {
   const [zr, zf] = B.ends;
   const F = {};
   for (const k of ['plan', 'yc', 'yf', 'yh', 'ym', 'ys', 'yb']) F[k] = line(B[k]);
@@ -192,9 +193,11 @@ function buildShell(B) {
   for (let j = capN - 1; j > 0; j--) pushRing(capRing(tailR, zr, -1, tail, j));
   for (let j = 0; j <= steps; j++) {
     const z = zr + ((zf - zr) * j) / steps;
+    if (j % 8 === 7) yield;
     pushRing(fullRing(z).map(([x, y]) => [x, y, sweep(x, z)]));
   }
   for (let j = 1; j < capN; j++) pushRing(capRing(noseR, zf, 1, nose, j));
+  yield;
   const rows = pos.length / 3 / cols;
   for (let j = 0; j < rows - 1; j++) {
     for (let k = 0; k < cols; k++) {
@@ -220,6 +223,7 @@ function buildShell(B) {
   skin.setAttribute('aMark', new THREE.Float32BufferAttribute(mark, 2));
   skin.setIndex(idx);
   skin.computeVertexNormals();
+  yield;
 
   /* ── glasshouse: glass, pillars and roof in one surface ── */
   const G = { pillar: 0.05, rail: 0.035, belt: 0.012, bPillar: null, ...B.glass };
@@ -247,6 +251,7 @@ function buildShell(B) {
   const cs = 64;
   let cc = 0;
   for (let j = 0; j <= cs; j++) {
+    yield;
     const z0 = cabFrom + ((cabTo - cabFrom) * j) / cs;
     const h = cabHalf(z0);
     const xr = C.xr(z0);
@@ -313,10 +318,10 @@ function buildShell(B) {
 }
 
 const _shells = new Map();
-const shellFor = (id, B) => {
-  if (!_shells.has(id)) _shells.set(id, buildShell(B));
-  return _shells.get(id);
-};
+function* shellFor(id, B) {
+  if (!_shells.has(id)) _shells.set(id, shared(() => buildShell(B)));
+  return yield* _shells.get(id)();
+}
 
 /* Rolled edge round each wheel opening, and a dark liner behind it. */
 function wheelHouses(ctx, S, B) {
@@ -764,9 +769,9 @@ function pipes(ctx, kit, list, opts = {}) {
   }
 }
 
-export function buildRoadCar(ctx, B) {
+export function* buildRoadCar(ctx, B) {
   const { group, m } = ctx;
-  const S = shellFor(ctx.bodyId, B);
+  const S = yield* shellFor(ctx.bodyId, B);
   // the skin is copied because a crash bends it; the glasshouse is shared
   const skin = S.skin.clone();
   skin.userData = S.skin.userData;
@@ -786,12 +791,15 @@ export function buildRoadCar(ctx, B) {
   ctx.shell.push(body, cabin);
   ctx.glassSet.add(cabin);
 
+  yield;
   wheelHouses(ctx, S, B);
+  yield;
   const fill = cabinFill(ctx, S, B);
   ctx.roadCockpit = { hide: [cabin, glass, fill] };
   ctx.shape = S;
   ctx.bodySpec = B;
 
+  yield;
   // each wheel sits just inside the skin above it
   const specs = [];
   for (const [w, front] of [[B.wheels.f, true], [B.wheels.r, false]]) {
@@ -805,15 +813,20 @@ export function buildRoadCar(ctx, B) {
   ctx.wheels = addWheels(ctx, specs, B.rim);
   ctx.wheelZ = specs.map((w) => w.z);
 
+  yield;
   const ez = S.cabTo + 0.05;
   const eyeHit = hitTop(ctx, 0, ez);
   ctx.eye = V3(0, (eyeHit ? eyeHit.p.y : 0.9) + 0.25, ez);
 
   mirrors(ctx, S, B);
+  yield;
   const kit = makeKit();
   B.details(ctx, kit, S);
+  yield;
   kit.flush(group);
+  yield;
   roadTrim(ctx, S, B);
+  yield;
 
   const wing = ctx.opts.wing;
   if (wing === 'gt') swanWing(ctx, B.wingZ ?? -2.0, { x: B.neckX ?? 0.4, width: B.wingW ?? 1.76 });

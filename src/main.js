@@ -17,7 +17,7 @@ import { FinishShot, autopilot, bendSpeed, holdRoad, shotLead } from './finish.j
 import { gearAt, revsAt } from './engines.js';
 import { CarPhysics, DAMAGE_ZONES } from './physics.js';
 import { RivalField, DIFFICULTY } from './rivals.js';
-import { PartyManager } from './party.js';
+import { PartyManager, loadPeer } from './party.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -77,6 +77,7 @@ const lookBackEl = $('lookBack');
 const resCommunityEl = $('resCommunity');
 const soundSeg = $('soundSeg');
 const fpsSeg = $('fpsSeg');
+const finishSeg = $('finishSeg');
 const fpsCounter = $('fpsCounter');
 const fpsValueEl = $('fpsValue');
 const volumeEl = $('volume');
@@ -346,6 +347,18 @@ for (const kind of Object.keys(mix)) {
 /* Frames per second in the race display. Counted over half a second, so the number is easy to read. */
 const fps = { on: false, frames: 0, since: 0, last: 0 };
 try { fps.on = localStorage.getItem('tf-fps') === 'on'; } catch { /* noop */ }
+
+/* The finish in slow motion. */
+let finishShot = true;
+try { finishShot = localStorage.getItem('tf-finish') !== 'off'; } catch { /* noop */ }
+
+function applyFinishShot(on) {
+  finishShot = !!on;
+  try { localStorage.setItem('tf-finish', finishShot ? 'on' : 'off'); } catch { /* noop */ }
+  finishSeg.querySelectorAll('button').forEach((b) => {
+    b.classList.toggle('is-active', (b.dataset.finish === 'on') === finishShot);
+  });
+}
 
 function applyFps(on) {
   fps.on = !!on;
@@ -2471,6 +2484,9 @@ damageSeg.querySelectorAll('button').forEach((btn) => {
 soundSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applySound(btn.dataset.sound === 'on'));
 });
+finishSeg.querySelectorAll('button').forEach((btn) => {
+  btn.addEventListener('click', () => applyFinishShot(btn.dataset.finish === 'on'));
+});
 fpsSeg.querySelectorAll('button').forEach((btn) => {
   btn.addEventListener('click', () => applyFps(btn.dataset.fps === 'on'));
 });
@@ -2625,6 +2641,7 @@ function updateAuthUI() {
 }
 
 function openPartyPanel() {
+  loadPeer().catch(() => { /* said when the party starts */ });
   settingsEl.hidden = true;
   homeMenuEl.hidden = false;
   partyPanel.hidden = false;
@@ -3444,6 +3461,18 @@ function updateRaceAudio(input) {
   audio.updateRivals(rivalSound.slice(0, 3));
 }
 
+/* Which music plays: none from the loading screen to the start signal, and none while the
+   fanfare sounds. */
+let doneAt = 0;
+function updateSong(now) {
+  const mode = race.mode === 'paused' ? race.resumeMode || 'race' : race.mode;
+  if (mode !== 'done') doneAt = 0;
+  else doneAt ||= now;
+  if (mode === 'race') audio.setSong('race', race.mode === 'paused');
+  else if (mode === 'countdown' || (doneAt && now - doneAt < 4200)) audio.setSong(null);
+  else audio.setSong('menu');
+}
+
 /* ── Main loop ───────────────────────────────────────────── */
 
 /* The game drives in the finish picture, then parks the car at the side of the road. */
@@ -3500,7 +3529,7 @@ function update(real) {
     if (race.cruise <= 0 && race.phys.speed < 4) race.phys.vel.multiplyScalar(Math.exp(-6 * dt));
   } else if (race.mode === 'race') {
     const toLine = race.track.length - race.distance;
-    if (!shot && race.lap === race.laps && race.sector === 2 && !calmMotion?.matches
+    if (!shot && race.lap === race.laps && race.sector === 2 && finishShot && !calmMotion?.matches
       && toLine < shotLead(race.phys)) startShot(toLine);
     race.phys.update(dt, input);
     if (race.shot) holdRoad(race.track, race.phys, dt);
@@ -3635,6 +3664,7 @@ function frame(now) {
     update(dt);
     if (fps.on) countFps(now);
   }
+  updateSong(now);
 
   requestAnimationFrame(frame);
 }
@@ -3655,6 +3685,7 @@ applySound(soundOn, volume);
 for (const kind of Object.keys(mix)) applyMix(kind, mix[kind]);
 audio.prepare();
 applyFps(fps.on);
+applyFinishShot(finishShot);
 syncBoardPaint();
 party.restoreSession();
 if (party.session) party.setPaint(paint);

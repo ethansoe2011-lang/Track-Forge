@@ -42,12 +42,20 @@
         </div>
 
         <div class="setting-group">
-          <p class="eyebrow">FPS counter</p>
-          <div class="seg" id="fpsSeg">
-            <button type="button" data-fps="on">On</button>
-            <button type="button" data-fps="off">Off</button>
+          <div class="setting-row">
+            <p class="eyebrow">FPS counter</p>
+            <div class="seg" id="fpsSeg">
+              <button type="button" data-fps="on">On</button>
+              <button type="button" data-fps="off">Off</button>
+            </div>
           </div>
-          <p class="hint">Shows the frames per second during a race.</p>
+          <div class="setting-row">
+            <p class="eyebrow">Finish animation</p>
+            <div class="seg" id="finishSeg">
+              <button type="button" data-finish="on">On</button>
+              <button type="button" data-finish="off">Off</button>
+            </div>
+          </div>
         </div>
 
         <div class="setting-group">
@@ -60,7 +68,6 @@
           <label class="slider-row"><span>Engine</span><input type="range" data-mix="engine" min="0" max="100" step="1" value="100" /><b>100</b></label>
           <label class="slider-row"><span>Effects</span><input type="range" data-mix="effects" min="0" max="100" step="1" value="100" /><b>100</b></label>
           <label class="slider-row"><span>Music</span><input type="range" data-mix="music" min="0" max="100" step="1" value="100" /><b>100</b></label>
-          <p class="hint">Music: countdown, lap chimes, finish fanfare.</p>
         </div>
 
         <button id="btnSettingsBack" class="btn ghost">Back</button>

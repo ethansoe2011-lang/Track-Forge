@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { runNow, shared } from './steps.js';
 
 /* ── Natural scenery: eroded terrain, textured trees, grass and water ──
    Everything is generated here, so the game needs no image downloads. */
@@ -197,10 +198,11 @@ function facets(x, y, px, py) {
 
 /* ── Textures ────────────────────────────────────────────── */
 
-function dataTex(N, fill, { srgb = true, aniso = 8 } = {}) {
+function* dataTex(N, fill, { srgb = true, aniso = 8 } = {}) {
   const data = new Uint8Array(N * N * 4);
   const out = [0, 0, 0, 255];
   for (let y = 0; y < N; y++) {
+    if (y % 4 === 3) yield;
     for (let x = 0; x < N; x++) {
       out[3] = 255;
       fill(x / N, y / N, out);
@@ -341,17 +343,20 @@ function paintBroadleaf(g, x0, w, h) {
   }
 }
 
-let _tex = null;
-export function natureTextures() {
-  if (_tex) return _tex;
-  const t = {};
-
-  // broad noise in three channels, used to break up every tiled surface
-  t.noise = dataTex(256, (u, v, o) => {
+// broad noise in three channels, used to break up every tiled surface
+export const noiseSteps = shared(function* noise() {
+  return yield* dataTex(256, (u, v, o) => {
     o[0] = tileFbm(u * 6, v * 6, 6, 5) * 255;
     o[1] = tileFbm(u * 11 + 3.3, v * 11 + 1.7, 11, 5) * 255;
     o[2] = tileFbm(u * 24 + 7.1, v * 24 + 5.9, 24, 4) * 255;
   }, { srgb: false });
+});
+
+export const natureTextures = () => runNow(natureSteps());
+
+export const natureSteps = shared(function* paint() {
+  const t = {};
+  t.noise = yield* noiseSteps();
 
   // short turf: thousands of single blades over soil, wrapped at the edges
   {
@@ -362,6 +367,7 @@ export function natureTextures() {
     g.fillStyle = '#3b3f22';
     g.fillRect(0, 0, N, N);
     for (let i = 0; i < 26000; i++) {
+      if (i % 1000 === 999) yield;
       const x = rnd() * N;
       const y = rnd() * N;
       const a = rnd() * Math.PI * 2;
@@ -390,7 +396,8 @@ export function natureTextures() {
   }
 
   // broken rock: angular blocks in tilted beds, split by thin joints. Height is in alpha.
-  t.rock = dataTex(512, (u, v, o) => {
+  yield;
+  t.rock = yield* dataTex(512, (u, v, o) => {
     const wx = (tileFbm(u * 6, v * 6, 6, 4) - 0.5) * 0.16;
     const wy = (tileFbm(u * 6 + 4.4, v * 6 + 8.2, 6, 4) - 0.5) * 0.16;
     const A = facets((u + wx) * 5, (v + wy) * 9, 5, 9);
@@ -408,7 +415,7 @@ export function natureTextures() {
     o[3] = h * 255;
   });
 
-  t.bark = dataTex(128, (u, v, o) => {
+  t.bark = yield* dataTex(128, (u, v, o) => {
     const r = Math.abs(tileFbm(u * 9, v * 3 + tile(u * 5, v * 5, 5) * 0.4, 9, 3) - 0.5) * 2;
     const L = 42 + sstep(0.02, 0.5, r) * 58 + tile(u * 40, v * 40, 40) * 16;
     o[0] = L * 1.05;
@@ -420,8 +427,11 @@ export function natureTextures() {
   {
     const N = 256;
     const h = new Float32Array(N * N);
-    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) h[y * N + x] = tileFbm((x / N) * 8, (y / N) * 14, 56, 4);
-    t.ripple = dataTex(N, (u, v, o) => {
+    for (let y = 0; y < N; y++) {
+      if (y % 16 === 15) yield;
+      for (let x = 0; x < N; x++) h[y * N + x] = tileFbm((x / N) * 8, (y / N) * 14, 56, 4);
+    }
+    t.ripple = yield* dataTex(N, (u, v, o) => {
       const x = Math.round(u * N);
       const y = Math.round(v * N);
       const w = (a, b) => h[((b + N) % N) * N + ((a + N) % N)];
@@ -432,6 +442,7 @@ export function natureTextures() {
   }
 
   // a fir branch seen from above: a stem with side twigs packed with needles
+  yield;
   t.fir = cutout(256, 256, (g, w, h) => {
     g.lineCap = 'round';
     const needles = (x, y, a, len, scale) => {
@@ -473,6 +484,7 @@ export function natureTextures() {
   });
 
   // a spray of broad leaves on thin twigs
+  yield;
   t.leaf = cutout(256, 256, (g, w, h) => {
     const twigs = [];
     for (let i = 0; i < 13; i++) {
@@ -514,14 +526,17 @@ export function natureTextures() {
   });
 
   // side views for the far forest: conifers on the left half, a leafy tree on the right
+  yield;
   t.far = cutout(512, 256, (g, w, h) => {
     paintConifer(g, 20, 128, h);
     paintConifer(g, 140, 116, h);
     paintBroadleaf(g, w / 2 + 8, w / 2 - 16, h);
   });
+  yield;
   t.conifer = cutout(256, 512, (g, w, h) => paintConifer(g, 0, w, h));
 
   // a clump of grass blades with a few seed heads
+  yield;
   t.tuft = cutout(256, 128, (g, w, h) => {
     g.lineCap = 'round';
     for (let i = 0; i < 135; i++) {
@@ -546,9 +561,8 @@ export function natureTextures() {
     }
   });
 
-  _tex = t;
   return t;
-}
+});
 
 /* ── Shader helpers ──────────────────────────────────────── */
 
@@ -800,7 +814,7 @@ export function weather(mat, amount = 0.35) {
 
 /* One land mesh from the infield to the far peaks. It stays level (at `base`) near the
    circuit and rises into mountains farther out. */
-export function buildTerrain(track, {
+export function* buildTerrain(track, {
   base = 0, amp = 330, near = 120, far = 1050, roll = 7, radius = 2700, floorCut = 0.16, material,
 } = {}) {
   let cx = 0;
@@ -833,6 +847,7 @@ export function buildTerrain(track, {
   const land = new Float32Array((rings + 1) * (segs + 1) * 2);
   const idx = [];
   for (let j = 0; j <= rings; j++) {
+    yield;
     const f = j / rings;
     const r = radius * (0.35 * f + 0.65 * f * f);
     for (let i = 0; i <= segs; i++) {
@@ -855,11 +870,14 @@ export function buildTerrain(track, {
       idx.push(a, a + 1, c, a + 1, c + 1, c);
     }
   }
+  yield;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('aLand', new THREE.BufferAttribute(land, 2));
   geo.setIndex(idx);
+  yield;
   geo.computeVertexNormals();
+  yield;
   const mesh = new THREE.Mesh(geo, material);
   mesh.receiveShadow = true;
   mesh.name = 'terrain';
@@ -1054,7 +1072,7 @@ function plots(list, size = 110) {
 }
 
 /* near: [{x,y,z,scale,kind:'fir'|'oak'}], far: same fields; shrubs: [{x,y,z,scale}] */
-export function buildForest({ near = [], far = [], shrubs = [] }) {
+export function* buildForest({ near = [], far = [], shrubs = [] }) {
   const t = natureTextures();
   const group = new THREE.Group();
   group.name = 'forest';
@@ -1073,6 +1091,7 @@ export function buildForest({ near = [], far = [], shrubs = [] }) {
     const core = firCore();
     const coreMat = foliageMaterial(t.conifer, { sway: 0.006, alphaTest: 0.4, through: 0.2, size: [256, 512] });
     for (const plot of plots(firs)) {
+      yield;
       group.add(plant(g.trunk, bark, plot, { receive: true, cull: true }));
       group.add(plant(g.leaves, leafMat, plot, { cast: true, receive: true, tint, cull: true }));
       group.add(plant(core, coreMat, plot, { tint: (c) => c.setRGB(0.72, 0.74, 0.7), cull: true }));
@@ -1084,8 +1103,10 @@ export function buildForest({ near = [], far = [], shrubs = [] }) {
     const leafMat = foliageMaterial(t.leaf, { sway: 0.011, alphaTest: 0.4, through: 0.75, snowTop: 0.6 });
     for (const part of [oaks.slice(0, half), oaks.slice(half)]) {
       if (!part.length) continue;
+      yield;
       const g = oakGeometry();
       for (const plot of plots(part)) {
+        yield;
         group.add(plant(g.trunk, bark, plot, { cast: true, receive: true, cull: true }));
         group.add(plant(g.leaves, leafMat, plot, { cast: true, receive: true, tint, cull: true }));
       }
@@ -1095,10 +1116,12 @@ export function buildForest({ near = [], far = [], shrubs = [] }) {
     const mat = foliageMaterial(t.far, { sway: 0.002, alphaTest: 0.4, through: 0.3, size: [512, 256] });
     const lists = [[], [], []];
     far.forEach((s) => lists[s.kind === 'oak' ? 2 : rnd() < 0.5 ? 0 : 1].push(spin(s)));
-    lists.forEach((list, k) => {
+    for (const [k, list] of lists.entries()) {
+      yield;
       if (list.length) group.add(plant(farGeometry(k), mat, list, { tint }));
-    });
+    }
   }
+  yield;
   if (shrubs.length) {
     const mat = foliageMaterial(t.leaf, { sway: 0.02, alphaTest: 0.4, through: 0.6 });
     const geo = shrubGeometry();

@@ -4,6 +4,8 @@
 // first unlock() so this module imports cleanly anywhere (SSR, Node, tests).
 
 import workletUrl from './engineWorklet.js?url&no-inline';
+import { runNow, runSlowly, shared } from './steps.js';
+import { Music } from './music.js';
 import { ENGINES, engineOf, gearAt, revsAt } from './engines.js';
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -50,6 +52,57 @@ function glide(param, v, t, tc = 0.05) {
   param.setTargetAtTime(v, t, tc);
 }
 
+/* Shared noise, looped with random offsets so repeats do not line up. */
+function* makeNoise(ctx) {
+  const sr = ctx.sampleRate || 44100;
+  const len = Math.floor(sr * 3);
+  const noise = { white: ctx.createBuffer(1, len, sr), pink: ctx.createBuffer(1, len, sr), brown: ctx.createBuffer(1, len, sr) };
+  const w = noise.white.getChannelData(0);
+  const p = noise.pink.getChannelData(0);
+  const b = noise.brown.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, br = 0;
+  for (let i = 0; i < len; i++) {
+    if (i % 10000 === 9999) yield;
+    const x = Math.random() * 2 - 1;
+    w[i] = x;
+    // Paul Kellet pink filter
+    b0 = 0.99886 * b0 + x * 0.0555179;
+    b1 = 0.99332 * b1 + x * 0.0750759;
+    b2 = 0.969 * b2 + x * 0.153852;
+    b3 = 0.8665 * b3 + x * 0.3104856;
+    b4 = 0.55 * b4 + x * 0.5329522;
+    b5 = -0.7616 * b5 - x * 0.016898;
+    p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + x * 0.5362) * 0.11;
+    b6 = x * 0.115926;
+    br = (br + 0.02 * x) / 1.02;
+    b[i] = br * 3.5;
+  }
+  // smooth the loop seam of the brown noise (it drifts)
+  const fade = Math.floor(sr * 0.05);
+  for (let i = 0; i < fade; i++) {
+    const k = i / fade;
+    b[i] *= k;
+    b[len - 1 - i] *= k;
+  }
+  return noise;
+}
+
+/* The echo of a wide open place: noise that dies away. */
+function* makeImpulse(ctx, seconds, decay) {
+  const sr = ctx.sampleRate || 44100;
+  const len = Math.floor(sr * seconds);
+  const buf = ctx.createBuffer(2, len, sr);
+  for (let c = 0; c < 2; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < len; i++) {
+      if (i % 10000 === 9999) yield;
+      // early-ish onset, darker towards the end
+      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay) * (i < sr * 0.008 ? i / (sr * 0.008) : 1);
+    }
+  }
+  return buf;
+}
+
 export class GameAudio {
   constructor() {
     this.ctx = null;
@@ -57,6 +110,8 @@ export class GameAudio {
     this.volume = LEVEL.master;
     this.mix = { engine: 1, effects: 1, music: 1 }; // the player's own balance
     this.faders = { engine: [], effects: [], music: [] };
+    this.song = null;       // 'menu', 'race' or null for silence
+    this.muffled = false;
     this.paused = false;
     this.lookBack = false;
     this.scenery = 'normal';
@@ -79,28 +134,42 @@ export class GameAudio {
     this._lastImpactStrength = 0;
     this._lastLand = -1;
     this._lastUi = -1;
+    this._opening = shared(() => this._openSteps());
   }
 
   /* ── Context lifecycle ─────────────────────────────────── */
 
-  /* Opening the sound system takes about 90 ms and stops the game. Call this while the page
-     loads: it stays silent until unlock(), which the browser only allows on a click or a key. */
+  /* Opening the sound system takes a while. Do it in small steps when the page opens: it stays
+     silent until unlock(), which the browser only allows on a click or a key. */
   prepare() {
-    if (this.enabled) this._open();
+    if (this.enabled) runSlowly(this._opening());
   }
 
   _open() {
-    if (this.ctx) return true;
+    return !!this.ctx || runNow(this._opening());
+  }
+
+  * _openSteps() {
     const AC = typeof globalThis !== 'undefined'
       ? (globalThis.AudioContext || globalThis.webkitAudioContext)
       : null;
     if (!AC) return false;
+    let ctx;
     try {
-      this.ctx = new AC({ latencyHint: 'interactive' });
+      ctx = new AC({ latencyHint: 'interactive' });
     } catch (e) {
-      try { this.ctx = new AC(); } catch (e2) { this.ctx = null; return false; }
+      try { ctx = new AC(); } catch (e2) { return false; }
     }
-    this._buildGraph();
+    yield;
+    const noise = yield* makeNoise(ctx);
+    const impulse = yield* makeImpulse(ctx, 2.2, 3);
+    // from here on the sound is open
+    this.ctx = ctx;
+    this._buildGraph(noise, impulse);
+    this.songs = new Music(ctx, this.songFilter);
+    this.songs.on = this.mix.music > 0;
+    this.songs.play(this.song);
+    if (this.songs.on) this.songs.record('menu').then(() => this.songs.record('race'));
     // the engines run in the audio thread; where that is missing a simple tone stands in
     this.engineReady = this.ctx.audioWorklet
       ? this.ctx.audioWorklet.addModule(workletUrl).then(() => true, () => false)
@@ -143,6 +212,7 @@ export class GameAudio {
     if (!(kind in this.mix)) return;
     this.mix[kind] = clamp(num(v, 1), 0, 1);
     if (!this.ctx) return;
+    this.songs.on = this.mix.music > 0;
     const t = this.ctx.currentTime;
     for (const f of this.faders[kind]) {
       f.gain.cancelScheduledValues(t);
@@ -207,7 +277,7 @@ export class GameAudio {
 
   /* ── Master graph ──────────────────────────────────────── */
 
-  _buildGraph() {
+  _buildGraph(noise, impulse) {
     const ctx = this.ctx;
     const t = ctx.currentTime;
 
@@ -230,7 +300,7 @@ export class GameAudio {
     this.verbOut.gain.setValueAtTime(LEVEL.reverb, t);
     try {
       this.verb = ctx.createConvolver();
-      this.verb.buffer = this._makeImpulse(2.2, 3);
+      this.verb.buffer = impulse;
       this.verbIn.connect(this.verb);
       this.verb.connect(this.verbOut);
     } catch (e) {
@@ -252,6 +322,10 @@ export class GameAudio {
     this.musicVerb = ctx.createGain();
     this.musicVerb.gain.setValueAtTime(LEVEL.music, t);
     this.musicVerb.connect(this._fader('music', this.verbIn));
+
+    // background music; behind the pause menu it sounds as if from the next room
+    this.songBus = this._gain(1, this._fader('music', this.master));
+    this.songFilter = this._filter('lowpass', this.muffled ? 420 : 16000, 0.5, this.songBus);
 
     // race bus: everything in-world, ducked while paused, filtered on look-back
     this.lookFilter = ctx.createBiquadFilter();
@@ -276,52 +350,7 @@ export class GameAudio {
     this.sfxBus.gain.setValueAtTime(LEVEL.sfx, t);
     this.sfxBus.connect(this.worldBus);
 
-    // shared noise buffers (looped with random offsets so repeats don't line up)
-    const sr = ctx.sampleRate || 44100;
-    const len = Math.floor(sr * 3);
-    this.noise = { white: ctx.createBuffer(1, len, sr), pink: ctx.createBuffer(1, len, sr), brown: ctx.createBuffer(1, len, sr) };
-    const w = this.noise.white.getChannelData(0);
-    const p = this.noise.pink.getChannelData(0);
-    const b = this.noise.brown.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, br = 0;
-    for (let i = 0; i < len; i++) {
-      const x = Math.random() * 2 - 1;
-      w[i] = x;
-      // Paul Kellet pink filter
-      b0 = 0.99886 * b0 + x * 0.0555179;
-      b1 = 0.99332 * b1 + x * 0.0750759;
-      b2 = 0.969 * b2 + x * 0.153852;
-      b3 = 0.8665 * b3 + x * 0.3104856;
-      b4 = 0.55 * b4 + x * 0.5329522;
-      b5 = -0.7616 * b5 - x * 0.016898;
-      p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + x * 0.5362) * 0.11;
-      b6 = x * 0.115926;
-      br = (br + 0.02 * x) / 1.02;
-      b[i] = br * 3.5;
-    }
-    // smooth the loop seam of the brown noise (it drifts)
-    const fade = Math.floor(sr * 0.05);
-    for (let i = 0; i < fade; i++) {
-      const k = i / fade;
-      b[i] *= k;
-      b[len - 1 - i] *= k;
-    }
-  }
-
-  _makeImpulse(seconds, decay) {
-    const ctx = this.ctx;
-    const sr = ctx.sampleRate || 44100;
-    const len = Math.floor(sr * seconds);
-    const buf = ctx.createBuffer(2, len, sr);
-    for (let c = 0; c < 2; c++) {
-      const d = buf.getChannelData(c);
-      for (let i = 0; i < len; i++) {
-        const k = i / len;
-        // early-ish onset, exponential-ish tail, darker towards the end
-        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - k, decay) * (i < sr * 0.008 ? i / (sr * 0.008) : 1);
-      }
-    }
-    return buf;
+    this.noise = noise;
   }
 
   /* ── Node helpers ──────────────────────────────────────── */
@@ -655,6 +684,18 @@ export class GameAudio {
     this._noise({ t: c, filter: 'highpass', f: 5500, q: 0.5, dur: 1.8, attack: 0.004, gain: 0.07, dest: this.musicBus, send: 0.6, sendDest: this.musicVerb });
   }
 
+  /* name: 'menu', 'race' or null. Cheap to call in every frame. */
+  setSong(name, muffled = false) {
+    if (name !== this.song) {
+      this.song = name;
+      this.songs?.play(name, name === 'race' ? 0.2 : 0.9);
+    }
+    if (muffled !== this.muffled) {
+      this.muffled = muffled;
+      if (this.ctx) this.songFilter.frequency.setTargetAtTime(muffled ? 420 : 16000, this.ctx.currentTime, 0.12);
+    }
+  }
+
   /* ── Race layers ───────────────────────────────────────── */
 
   startRace(body = 'gt') {
@@ -949,6 +990,11 @@ export class GameAudio {
         at(1, 1, 1, e.revs * 1.3);
         at(1.65, 0, 0, e.revs * 2.4);
       }
+      // the music steps back for it
+      const song = this.songBus.gain;
+      song.cancelScheduledValues(t);
+      song.setTargetAtTime(0.3, t, 0.1);
+      song.setTargetAtTime(1, t + 2.8, 0.4);
       g.out.gain.setTargetAtTime(LEVEL.preview, t, 0.05);
       g.out.gain.setTargetAtTime(0, t + 2.7, 0.25);
       this.sampleTimer = setTimeout(() => { if (this.sample === g) this.stopPreview(); }, 3900);

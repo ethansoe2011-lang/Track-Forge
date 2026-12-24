@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createPost } from './post.js';
-import { NATURE, natureTextures } from './nature.js';
+import { NATURE, noiseSteps } from './nature.js';
+import { runNow, runSlowly } from './steps.js';
 
 export const SUN_DIR = new THREE.Vector3(0.5, 0.62, -0.42).normalize();
 
@@ -126,7 +127,7 @@ function skyMaterial() {
       uDisc: { value: 5.0 },
       uStars: { value: 0.0 },
       uTime: NATURE.uTime,
-      tNoise: { value: natureTextures().noise },
+      tNoise: { value: null }, // see readySky
       uCloudLit: { value: new THREE.Color('#ffffff') },
       uCloudDark: { value: new THREE.Color('#8d9db0') },
       uCover: { value: 0.45 },
@@ -440,11 +441,41 @@ export function createStage() {
   let envTarget = null;
   const sunDir = SUN_DIR.clone();
 
-  function refreshEnvironmentMap() {
-    const next = pmrem.fromScene(envScene, 0.012);
+  /* The sky needs its noise picture, and the reflections are a picture of the sky. Both wait
+     until something is drawn: at once here, or in small steps in prepareSky(). */
+  const SKY_BLUR = 0.012;
+  let skyStale = true;
+  function readySky() {
+    if (!skyStale) return;
+    skyStale = false;
+    skyMat.uniforms.tNoise.value = envSkyMat.uniforms.tNoise.value = runNow(noiseSteps());
+    const next = pmrem.fromScene(envScene, SKY_BLUR);
     scene.environment = next.texture;
     if (envTarget) envTarget.dispose();
     envTarget = next;
+  }
+
+  async function prepareSky(wanted) {
+    if (!skyStale) return;
+    skyMat.uniforms.tNoise.value = envSkyMat.uniforms.tNoise.value = await runSlowly(noiseSteps());
+    if (!wanted()) return;
+    post.compileFor(envScene);
+    await shadersReady(wanted);
+    if (!wanted()) return;
+    if (!envTarget) {
+      // a first run that only notes which shaders three.js uses to blur the reflections
+      const blurs = new Set();
+      pmrem._renderCube = (to, lod, material) => blurs.add(material);
+      pmrem.fromScene(envScene, SKY_BLUR).dispose();
+      delete pmrem._renderCube;
+      await nextFrame();
+      if (!wanted()) return;
+      post.intoTexture(() => { for (const m of blurs) pmrem._compileMaterial(m); });
+      await shadersReady(wanted);
+      if (!wanted()) return;
+    }
+    readySky();
+    await nextFrame();
   }
 
   const post = createPost(renderer, scene, camera);
@@ -566,7 +597,7 @@ export function createStage() {
   }
   const setBounce = (k) => { bounce = k; aimBounce(); };
 
-  function setEnvironment(name, opts = {}) {
+  function setEnvironment(name) {
     envKey = ENVIRONMENTS[name] ? name : 'sunny';
     const e = ENVIRONMENTS[envKey];
     sunDir.set(...e.sunDir).normalize();
@@ -583,7 +614,7 @@ export function createStage() {
     envSun.position.copy(sunDir).multiplyScalar(82);
     envSun.material.color.set(e.sunColor).multiplyScalar(e.stars > 0.5 ? 2.4 : 7.5);
     envGround.material.color.set(e.hemiGround).multiplyScalar(0.9);
-    if (!opts.skipEnvMap) refreshEnvironmentMap();
+    skyStale = true;
     scene.environmentIntensity = e.envIntensity;
 
     scene.fog.color.set(e.fog);
@@ -675,6 +706,14 @@ export function createStage() {
     }
   }
 
+  // the graphics chip builds them side by side; wait without stopping anything
+  async function shadersReady(wanted) {
+    while (renderer.info.programs.some((p) => !p.isReady())) {
+      await nextFrame();
+      if (!wanted()) return;
+    }
+  }
+
   const nextFrame = () => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); });
   const SPARE_LAYER = 31;
 
@@ -690,10 +729,31 @@ export function createStage() {
     return performance.now() - from;
   }
 
+  /* three.js makes the shader for a shadow when it draws the shadow, and then waits for it.
+     Ask for it early, with a material that is set up in the same way. */
+  const shadowSide = { [THREE.FrontSide]: THREE.BackSide, [THREE.BackSide]: THREE.FrontSide, [THREE.DoubleSide]: THREE.DoubleSide };
+  function compileShadow(o) {
+    const own = o.material;
+    const depth = o.customDepthMaterial || new THREE.MeshDepthMaterial();
+    depth.side = own.shadowSide ?? shadowSide[own.side];
+    for (const k of ['map', 'alphaMap', 'alphaTest']) depth[k] = own[k] ?? depth[k];
+    // shadows are drawn without the haze
+    const { fog } = scene;
+    scene.fog = null;
+    o.material = depth;
+    post.compile(o);
+    o.material = own;
+    scene.fog = fog;
+    keepShaders();
+    if (depth !== o.customDepthMaterial) depth.dispose();
+  }
+
   /* The same as prepare(), for something in the scene, in steps so small that menus stay
      smooth. onlyNew: draw just the things that needed a new shader. mirror: get it ready for
      the car mirrors. Resolves to false when it is no longer wanted. */
   async function prepareSlowly(object, wanted, { onlyNew = false, mirror = false } = {}) {
+    await prepareSky(wanted);
+    if (!wanted()) return false;
     // one object for each way of drawing
     const todo = new Map();
     object.traverse((o) => {
@@ -704,6 +764,11 @@ export function createStage() {
       if (!todo.has(key)) todo.set(key, o);
     });
     let list = [...todo.values()];
+    const rest = [];
+    if (!onlyNew) {
+      const first = new Set(list);
+      object.traverse((o) => { if (o.material && o.geometry && !first.has(o)) rest.push(o); });
+    }
     const fresh = [];
     let t = performance.now();
     for (const o of list) {
@@ -715,14 +780,13 @@ export function createStage() {
       const before = renderer.info.programs.length;
       for (const v of Object.values(o.material)) if (v?.isTexture && v.image) renderer.initTexture(v);
       post.compile(o);
+      if (sun.castShadow && o.castShadow && !o.isLight) compileShadow(o);
       if (renderer.info.programs.length > before) fresh.push(o);
     }
+    post.compilePasses();
     keepShaders();
-    // the graphics chip builds them side by side; wait without stopping anything
-    while (renderer.info.programs.some((p) => !p.isReady())) {
-      await nextFrame();
-      if (!wanted()) return false;
-    }
+    await shadersReady(wanted);
+    if (!wanted()) return false;
     if (onlyNew) list = fresh;
 
     // then draw each one once, out of sight
@@ -731,7 +795,8 @@ export function createStage() {
     t = performance.now();
     let share = 6; // how many at a time; fewer on a chip that needs long for them
     let left = share;
-    for (const o of list) {
+    // the others only have to be sent to the chip
+    for (const o of [...list, ...rest]) {
       if (left-- <= 0 || performance.now() - t > 7) {
         share = await chipDone() > 45 ? Math.max(1, share >> 1) : Math.min(24, share * 2);
         if (!wanted()) return false;
@@ -757,6 +822,16 @@ export function createStage() {
     }
     keepShaders();
     shade.stale = true;
+    // last, the first real picture in three parts, each only when the chip has done the one before
+    if (object === scene && !mirror) {
+      for (const part of [() => { if (shade.area && wide.visible) drawWideShade(); }, () => post.rehearse(), () => post.render()]) {
+        await chipDone();
+        if (!wanted()) return false;
+        part();
+      }
+      await chipDone();
+      if (!wanted()) return false;
+    }
     return true;
   }
 
@@ -788,6 +863,7 @@ export function createStage() {
     render(timed = true) {
       if (timed) keepPace(performance.now());
       else pace.last = 0;
+      readySky();
       if (shade.stale && shade.area && wide.visible) drawWideShade();
       post.render();
       keepShaders();
@@ -797,6 +873,7 @@ export function createStage() {
     /* Compile the shaders and send the pictures of something that is not on screen yet,
        so its first frame does not make the game stop. */
     warm(object) {
+      readySky();
       object.traverse((o) => {
         const mat = o.material;
         if (!mat || Array.isArray(mat)) return;
