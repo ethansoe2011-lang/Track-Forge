@@ -686,7 +686,8 @@ input::placeholder { color: #7b8288; }
 .upload-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 12px; background: var(--raised); font-size: 14px; }
 .upload-row .btn { background: #fff; color: #111; }
 .upload-row label { display: flex; flex: 1; align-items: center; gap: 10px; }
-.upload-row input { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #4a5157; border-radius: 2px; background: var(--well); color: var(--ink); font: inherit; user-select: text; -webkit-user-select: text; }
+.upload-row input { flex: 1; min-width: 0; }
+.upload-row input, .share-link { padding: 8px 10px; border: 1px solid #4a5157; border-radius: 2px; background: var(--well); color: var(--ink); font: inherit; user-select: text; -webkit-user-select: text; }
 .remove-btn { align-self: flex-start; color: #ff9d8c; }
 .remove-btn:hover, .remove-btn.is-sure { background: #d42a18; color: #fff; }
 [data-run] { text-decoration: none; text-align: right; }
@@ -714,7 +715,9 @@ input::placeholder { color: #7b8288; }
 .detail-meta { display: flex; flex-direction: column; justify-content: center; gap: 10px; }
 .detail-meta .by { color: var(--dim); }
 .detail-meta .by b { font-weight: 600; color: var(--ink); }
-.detail-meta .race-btn { align-self: flex-start; margin-top: 6px; }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+.share-btn { min-width: 8.5em; }
+.share-link { width: 100%; }
 .legend { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); }
 .legend i { width: 14px; height: 4px; margin-left: 8px; }
 .legend i:first-child { margin-left: 0; }

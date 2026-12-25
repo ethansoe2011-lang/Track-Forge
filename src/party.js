@@ -400,7 +400,8 @@ export class PartyManager {
         this._resetParty();
         reject(new Error(message));
       };
-      const timer = setTimeout(() => fail('The party did not answer. Check the code and your connection.'), 20000);
+      // through the relay a slow connection needs much longer than a direct one
+      const timer = setTimeout(() => fail('The party did not answer. Check the code and your connection.'), 30000);
 
       peer.on('open', () => {
         if (!this.party || this.party.peer !== peer) return;

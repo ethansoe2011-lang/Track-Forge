@@ -114,6 +114,17 @@ export function drawTrackThumb(canvas, pts, opts = {}) {
   g.fillRect(s0.x - 3.5, s0.y - 3.5, 7, 7);
 }
 
+/* A track link is the address of the game with #track=<id> at the end. */
+const trackLink = (id) => `${window.location.origin}${window.location.pathname}#track=${id}`;
+export const linkedTrack = () => /^#track=([a-z0-9_-]{4,40})$/i.exec(window.location.hash)?.[1] || null;
+
+/* The address follows the open track, without a new step for the browser's Back button. */
+function setAddress(id) {
+  if (!id && !linkedTrack()) return;
+  const { pathname, search } = window.location;
+  window.history.replaceState(null, '', `${pathname}${search}${id ? `#track=${id}` : ''}`);
+}
+
 export function createCommunityPanel({ onRace, getDriverName, setDriverName, onClose = () => {} }) {
   const $ = (id) => document.getElementById(id);
   const panel = $('communityPanel');
@@ -276,6 +287,8 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
     try {
       const data = await community.get(id);
       if (token !== loadToken) return;
+      // a track that is only on this device has no link for other drivers
+      setAddress(community.mode === 'online' ? data.track.id : null);
       renderDetail(data);
     } catch (err) {
       if (token !== loadToken) return;
@@ -326,6 +339,34 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
     return btn;
   }
 
+  function shareButton(id) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn share-btn';
+    btn.textContent = 'Copy link';
+    let timer = 0;
+    btn.addEventListener('click', async () => {
+      const link = trackLink(id);
+      try {
+        await navigator.clipboard.writeText(link);
+        btn.textContent = 'Link copied';
+        clearTimeout(timer);
+        timer = setTimeout(() => { btn.textContent = 'Copy link'; }, 2000);
+      } catch {
+        // the browser does not let the page copy: show the link so the driver can
+        const field = document.createElement('input');
+        field.className = 'share-link';
+        field.readOnly = true;
+        field.value = link;
+        field.setAttribute('aria-label', 'Link to this track');
+        btn.parentElement.after(field);
+        btn.remove();
+        field.select();
+      }
+    });
+    return btn;
+  }
+
   function renderDetail({ track, stats, leaderboard, recent, owner }) {
     titleEl.textContent = track.name;
     const ideal = stats.bestSectors.every((t) => t != null) ? stats.bestSectors.reduce((a, b) => a + b, 0) : null;
@@ -354,7 +395,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
           <p class="by">by <b>${esc(track.author)}</b> · posted ${ago(track.createdAt)}</p>
           <p class="tags"><i>${esc(SCENERY_NAMES[track.scenery] || track.scenery)}</i>${track.lapLen ? `<i>${(track.lapLen / 1000).toFixed(2)} km lap</i>` : ''}<i>${track.counts.hills} hills</i><i>${track.counts.jumps} jumps</i><i>${track.counts.boosts} boosts</i></p>
           <p class="legend"><i class="s1"></i>Sector 1 <i class="s2"></i>Sector 2 <i class="s3"></i>Sector 3</p>
-          <button type="button" class="btn primary race-btn">Race this track</button>
+          <div class="detail-actions"><button type="button" class="btn primary race-btn">Race this track</button></div>
         </div>
       </div>
       <div class="stat-tiles">
@@ -380,6 +421,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
       close(false);
       onRace(track);
     });
+    if (community.mode === 'online') detailView.querySelector('.detail-actions').append(shareButton(track.id));
     if (track.mine || owner) {
       detailView.querySelector('.detail-meta').append(removeButton('Delete track', 'Delete it for everyone?', async () => {
         await community.removeTrack(track.id);
@@ -401,6 +443,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   }
 
   function showList() {
+    setAddress(null);
     listView.hidden = false;
     detailView.hidden = true;
     eyebrowEl.textContent = '';
@@ -422,6 +465,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
 
   function close(notify = true) {
     panel.hidden = true;
+    setAddress(null);
     loadToken++;
     if (notify) onClose();
   }

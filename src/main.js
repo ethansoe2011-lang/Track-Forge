@@ -10,7 +10,7 @@ import { createTrack, JUMP_LENGTH, BOOST_LENGTH, HILL_HEIGHTS, elevationAtLap } 
 import { createCar, CAR_BODIES } from './car.js';
 import { audio } from './audio.js';
 import { community, savedDriverName, saveDriverName } from './community.js';
-import { createCommunityPanel } from './communityPanel.js';
+import { createCommunityPanel, linkedTrack } from './communityPanel.js';
 import { createShowcase } from './showcase.js';
 import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
 import { FinishShot, autopilot, bendSpeed, holdRoad, shotLead } from './finish.js';
@@ -3696,6 +3696,17 @@ race.mode = 'home';
 showHome(false);
 requestAnimationFrame(frame);
 if (window.location.hash === '#owner') communityPanel.openOwner();
+else if (linkedTrack()) communityPanel.openTrack(linkedTrack());
+// a track link that is put in the address bar while the game is already open
+window.addEventListener('hashchange', () => {
+  const id = linkedTrack();
+  if (!id) return;
+  if (garage.isOpen) garage.close();
+  closePartyPanel();
+  communityPanel.closePost();
+  if (race.mode !== 'home') showHome(false);
+  communityPanel.openTrack(id);
+});
 
 // small debug handle for in-page checks; dev server only, stripped from builds
 if (import.meta.env.DEV) {
