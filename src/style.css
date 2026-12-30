@@ -670,7 +670,9 @@ input::placeholder { color: #7b8288; }
 
 .room-code-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .room-code-row strong { display: block; font: 700 58px/1 var(--head); user-select: text; -webkit-user-select: text; }
-.room-status { margin: 14px 0 22px; line-height: 1.5; color: #d5d9dc; }
+.room-copy { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.room-copy #btnCopyInvite { min-width: 9.6em; }
+.room-status { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; margin: 14px 0 22px; line-height: 1.5; color: #d5d9dc; }
 .member-list { list-style: none; margin: 6px 0 16px; padding: 0; border-top: 1px solid var(--line); }
 .member-list li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .member-dot { width: 14px; height: 14px; flex: none; }

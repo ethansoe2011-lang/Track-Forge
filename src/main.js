@@ -10,7 +10,9 @@ import { createTrack, JUMP_LENGTH, BOOST_LENGTH, HILL_HEIGHTS, elevationAtLap } 
 import { createCar, CAR_BODIES } from './car.js';
 import { audio } from './audio.js';
 import { community, savedDriverName, saveDriverName } from './community.js';
-import { createCommunityPanel, linkedTrack } from './communityPanel.js';
+import { createCommunityPanel } from './communityPanel.js';
+import { linkTo, linked, setAddress } from './links.js';
+import { Predictor } from './predict.js';
 import { createShowcase } from './showcase.js';
 import { createGarage, loadCarConfig, saveCarConfig, bodySpec } from './garage.js';
 import { FinishShot, autopilot, bendSpeed, holdRoad, shotLead } from './finish.js';
@@ -1850,7 +1852,7 @@ function raceStandings() {
   const mySlot = slotOf(party.getPartyInfo()?.selfId);
   if (race.rivals) for (const r of race.rivals.rivals) others.push({ progress: r.total, finished: false, total: 0 });
   for (const [id, rc] of remoteCars) {
-    if (rc.target) others.push({ slot: slotOf(id), progress: rc.progress || 0, finished: !!rc.finished, total: rc.finishTotal || 0 });
+    if (rc.target) others.push({ slot: slotOf(id), progress: (rc.progress || 0) + (rc.finished ? 0 : rc.ahead), finished: !!rc.finished, total: rc.finishTotal || 0 });
   }
   const done = race.mode === 'done';
   let place = 1;
@@ -2153,6 +2155,7 @@ function restartRace(fromParty = false) {
   race.progress = gridS;
   for (const rc of remoteCars.values()) {
     rc.progress = 0;
+    rc.ahead = 0;
     rc.finished = false;
     rc.finishTotal = 0;
   }
@@ -2651,7 +2654,31 @@ function openPartyPanel() {
   updatePartyUI();
 }
 
+/* A friend's invite link: the code is ready, so only Join is left to press. */
+function openInvite(code) {
+  openPartyPanel();
+  partyCodeInput.value = code;
+  const info = party.getPartyInfo();
+  if (info) {
+    if (info.code === code) setAddress('party');
+    else setPartyMessage(`You are in party ${info.code}. Leave it to join party ${code}.`);
+    return;
+  }
+  if (party.session) {
+    setPartyMessage(`You are invited to party ${code}. Press Join.`, true);
+    btnJoinParty.focus();
+    return;
+  }
+  if (!party.hasProfile()) {
+    authMode = 'signup';
+    refreshAuthTabs();
+  }
+  setPartyMessage(`${party.hasProfile() ? 'Log in' : 'Create a profile'} to join party ${code}.`, true);
+  (party.hasProfile() ? authEmailEl : authNameEl).focus();
+}
+
 function closePartyPanel() {
+  setAddress('party');
   partyPanel.hidden = true;
   settingsEl.hidden = true;
   homeMenuEl.hidden = false;
@@ -2678,6 +2705,8 @@ authForm.addEventListener('submit', async (e) => {
     }
     authPassEl.value = '';
     updateAuthUI();
+    const invite = linked('party')?.toUpperCase();
+    if (invite) openInvite(invite);
   } catch (err) {
     authMsgEl.textContent = err.message || 'Could not log in.';
   } finally {
@@ -2691,6 +2720,7 @@ btnCreateParty.addEventListener('click', async () => {
   btnCreateParty.disabled = true;
   try {
     await party.createParty();
+    setAddress('party');
     partyHomeMsgEl.textContent = '';
   } catch (err) {
     setPartyMessage(err.message || 'Could not create the party.');
@@ -2705,6 +2735,7 @@ $('joinForm').addEventListener('submit', async (e) => {
   btnJoinParty.disabled = true;
   try {
     await party.joinParty(partyCodeInput.value);
+    setAddress('party');
     partyCodeInput.value = '';
     partyHomeMsgEl.textContent = '';
     showToast('Joined party', true, 1100);
@@ -2735,6 +2766,23 @@ $('btnCopyCode').addEventListener('click', async () => {
     setPartyMessage('Party code copied.', true);
   } catch {
     setPartyMessage(`Your party code is ${code}.`, true);
+  }
+});
+
+const btnInvite = $('btnCopyInvite');
+let inviteTimer = 0;
+btnInvite.addEventListener('click', async () => {
+  const code = party.getPartyInfo()?.code;
+  if (!code) return;
+  const link = linkTo('party', code);
+  try {
+    await navigator.clipboard.writeText(link);
+    btnInvite.textContent = 'Link copied';
+    clearTimeout(inviteTimer);
+    inviteTimer = setTimeout(() => { btnInvite.textContent = 'Copy invite link'; }, 2000);
+  } catch {
+    // the browser does not let the page copy: show the link so the driver can
+    setPartyMessage(`Your invite link is ${link}`, true);
   }
 });
 
@@ -2891,6 +2939,7 @@ function showWhenReady(car) {
 function handlePartyState(state) {
   if (!state || state.id === party.selfId) return;
   if (!race.track || !['countdown', 'race', 'done'].includes(race.mode)) return;
+  if (![state.x, state.y, state.z].every(Number.isFinite)) return;
   const q = Array.isArray(state.quat)
     ? new THREE.Quaternion(state.quat[0], state.quat[1], state.quat[2], state.quat[3])
     : new THREE.Quaternion().setFromAxisAngle(UP, state.yaw || 0);
@@ -2910,7 +2959,8 @@ function handlePartyState(state) {
       car,
       paint: paintHex,
       cfgKey,
-      x: state.x, y: state.y, z: state.z,
+      path: new Predictor(),
+      ahead: 0, // metres driven since the last message, as predicted
       target: null, contact: 0, ox: 0, oz: 0,
     };
     remoteCars.set(state.id, rc);
@@ -2937,19 +2987,25 @@ function handlePartyState(state) {
   rc.progress = Number.isFinite(Number(state.progress)) ? Number(state.progress) : 0;
   rc.finished = !!state.finished;
   rc.finishTotal = Number.isFinite(Number(state.total)) ? Number(state.total) : 0;
+  const clock = party.clock();
+  const age = clock != null && Number.isFinite(state.at) ? clamp((clock - state.at) / 1000, 0, 1) : 0;
+  rc.path.add(race.track, state, q, age, performance.now());
   rc.target = {
-    x: state.x, y: state.y, z: state.z,
     speed: state.speed || 0,
     steer: state.steer || 0,
     brake: !!state.brake,
     damage: clamp(Number(state.damage) || 0, 0, 1),
     parts: readDamageParts(state.parts),
     lights: !!state.lights,
-    q,
   };
 }
 
+let remoteAt = 0;
 function updateRemoteCars(dt) {
+  const now = performance.now();
+  // after a pause the cars go on from where they stood
+  const gap = now - remoteAt;
+  remoteAt = now;
   const decay = Math.exp(-6 * dt);
   for (const rc of remoteCars.values()) {
     if (rc.contact > 0) rc.contact = Math.max(0, rc.contact - dt);
@@ -2957,12 +3013,11 @@ function updateRemoteCars(dt) {
     rc.oz = (rc.oz || 0) * decay;
     const t = rc.target;
     if (!t) continue;
-    const k = 1 - Math.exp(-14 * dt);
-    const p = rc.car.group.position;
-    p.x += (t.x + (rc.ox || 0) - p.x) * k;
-    p.y += (t.y - p.y) * k;
-    p.z += (t.z + (rc.oz || 0) - p.z) * k;
-    rc.car.group.quaternion.slerp(t.q, 1 - Math.exp(-12 * dt));
+    if (gap > 250) rc.path.hold(gap, now);
+    const at = rc.path.step(race.track, now, dt);
+    rc.ahead = at.ahead;
+    rc.car.group.position.set(at.x + rc.ox, at.y, at.z + rc.oz);
+    rc.car.group.quaternion.copy(at.q);
     rc.car.update(dt, t.speed, t.steer);
     rc.car.setBrake(t.brake);
     rc.car.setDamage(collisionDamage ? t.damage : 0, collisionDamage ? t.parts : null);
@@ -3578,7 +3633,12 @@ function update(real) {
     if (party.inParty() && ['countdown', 'race', 'done'].includes(race.mode) && partyClock >= 0.066) {
       partyClock = 0;
       const q = race.car.group.quaternion;
+      const { vel, vy, air } = race.phys;
+      const rate = dt / real; // the finish picture runs in slow motion
       party.sendState({
+        at: party.clock(),
+        vel: [vel.x * rate, air ? vy * rate : 0, vel.z * rate],
+        air,
         x: race.phys.pos.x, y: race.phys.pos.y, z: race.phys.pos.z,
         yaw: race.phys.yaw,
         speed: race.phys.forwardSpeed,
@@ -3696,17 +3756,25 @@ race.mode = 'home';
 showHome(false);
 requestAnimationFrame(frame);
 if (window.location.hash === '#owner') communityPanel.openOwner();
-else if (linkedTrack()) communityPanel.openTrack(linkedTrack());
-// a track link that is put in the address bar while the game is already open
-window.addEventListener('hashchange', () => {
-  const id = linkedTrack();
-  if (!id) return;
+else openLink();
+
+/* Open what the address points at: a community track or a party. */
+function openLink() {
+  const track = linked('track');
+  const code = linked('party')?.toUpperCase();
+  if (!track && !code) return;
   if (garage.isOpen) garage.close();
-  closePartyPanel();
+  partyPanel.hidden = true;
   communityPanel.closePost();
   if (race.mode !== 'home') showHome(false);
-  communityPanel.openTrack(id);
-});
+  if (track) communityPanel.openTrack(track);
+  else {
+    if (communityPanel.isOpen) communityPanel.close(false);
+    openInvite(code);
+  }
+}
+// a link that is put in the address bar while the game is already open
+window.addEventListener('hashchange', openLink);
 
 // small debug handle for in-page checks; dev server only, stripped from builds
 if (import.meta.env.DEV) {

@@ -98,6 +98,8 @@ export class PartyManager {
     this.paint = '#ff5a1f';
     this.session = null;
     this.party = null;
+    this._clocks = []; // answers to _askClock: { trip, offset }
+    this._clockTimer = 0;
     this._leaving = false;
   }
 
@@ -163,6 +165,11 @@ export class PartyManager {
   }
 
   /* ── Party helpers ────────────────────────────────────── */
+
+  /* Somebody made a profile on this device before. */
+  hasProfile() {
+    return read(ACCOUNT_KEY, []).length > 0;
+  }
 
   inParty() {
     return !!this.party;
@@ -237,8 +244,32 @@ export class PartyManager {
         try { conn.close(); } catch { /* noop */ }
       }
     }
+    clearInterval(this._clockTimer);
+    this._clocks = [];
     this.handlers.onMembers?.([]);
     this.handlers.onParty?.(null);
+  }
+
+  /* One clock for the whole party, in ms: the host's. A guest asks for it again and again and
+     believes the fastest answer. null while it is not known. */
+  clock() {
+    if (!this.party) return null;
+    if (this.party.isHost) return performance.now();
+    if (!this._clocks.length) return null;
+    return performance.now() + this._clocks.reduce((a, b) => (b.trip < a.trip ? b : a)).offset;
+  }
+
+  _askClock() {
+    const conn = this.party?.hostConn;
+    if (!conn?.open) return;
+    try { conn.send({ type: 'clock', sent: performance.now() }); } catch { /* noop */ }
+  }
+
+  _startClock() {
+    clearInterval(this._clockTimer);
+    this._clocks = [];
+    this._askClock();
+    this._clockTimer = setInterval(() => this._askClock(), 1500);
   }
 
   leaveParty() {
@@ -357,6 +388,8 @@ export class PartyManager {
     } else if (msg.type === 'state' && msg.state) {
       this.handlers.onState?.(msg.state);
       this._broadcast({ type: 'state', state: msg.state }, conn);
+    } else if (msg.type === 'clock') {
+      try { conn.send({ type: 'clock', sent: msg.sent, host: performance.now() }); } catch { /* noop */ }
     } else if (msg.type === 'bye') {
       this._dropGuest(conn);
     }
@@ -453,6 +486,7 @@ export class PartyManager {
       p.members.set(this.selfId, { ...this._selfMember(false), ...(p.members.get(this.selfId) || {}) });
       if (!isSettled()) {
         markSettled();
+        this._startClock();
         this._emitMembers();
         resolve(p.code);
       } else {
@@ -466,6 +500,10 @@ export class PartyManager {
       this._emitMembers();
     } else if (msg.type === 'state' && msg.state) {
       this.handlers.onState?.(msg.state);
+    } else if (msg.type === 'clock' && Number.isFinite(msg.host) && Number.isFinite(msg.sent)) {
+      const now = performance.now();
+      this._clocks.push({ trip: now - msg.sent, offset: msg.host - (now + msg.sent) / 2 });
+      if (this._clocks.length > 12) this._clocks.shift();
     } else if (msg.type === 'settings' && msg.settings) {
       this.handlers.onSettings?.(msg.settings);
     } else if (msg.type === 'restart') {

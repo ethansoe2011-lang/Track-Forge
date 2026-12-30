@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { community } from './community.js';
 import { CAR_BODIES } from './car.js';
+import { linkTo, setAddress } from './links.js';
 
 /* Community screens: browse posted tracks, open one for its stats and
    leaderboard, race it, and post your own circuit from the drawing board. */
@@ -112,17 +113,6 @@ export function drawTrackThumb(canvas, pts, opts = {}) {
   const s0 = P[0];
   g.fillStyle = '#ff5a1f';
   g.fillRect(s0.x - 3.5, s0.y - 3.5, 7, 7);
-}
-
-/* A track link is the address of the game with #track=<id> at the end. */
-const trackLink = (id) => `${window.location.origin}${window.location.pathname}#track=${id}`;
-export const linkedTrack = () => /^#track=([a-z0-9_-]{4,40})$/i.exec(window.location.hash)?.[1] || null;
-
-/* The address follows the open track, without a new step for the browser's Back button. */
-function setAddress(id) {
-  if (!id && !linkedTrack()) return;
-  const { pathname, search } = window.location;
-  window.history.replaceState(null, '', `${pathname}${search}${id ? `#track=${id}` : ''}`);
 }
 
 export function createCommunityPanel({ onRace, getDriverName, setDriverName, onClose = () => {} }) {
@@ -288,7 +278,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
       const data = await community.get(id);
       if (token !== loadToken) return;
       // a track that is only on this device has no link for other drivers
-      setAddress(community.mode === 'online' ? data.track.id : null);
+      setAddress('track', community.mode === 'online' ? data.track.id : null);
       renderDetail(data);
     } catch (err) {
       if (token !== loadToken) return;
@@ -346,7 +336,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
     btn.textContent = 'Copy link';
     let timer = 0;
     btn.addEventListener('click', async () => {
-      const link = trackLink(id);
+      const link = linkTo('track', id);
       try {
         await navigator.clipboard.writeText(link);
         btn.textContent = 'Link copied';
@@ -443,7 +433,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
   }
 
   function showList() {
-    setAddress(null);
+    setAddress('track');
     listView.hidden = false;
     detailView.hidden = true;
     eyebrowEl.textContent = '';
@@ -465,7 +455,7 @@ export function createCommunityPanel({ onRace, getDriverName, setDriverName, onC
 
   function close(notify = true) {
     panel.hidden = true;
-    setAddress(null);
+    setAddress('track');
     loadToken++;
     if (notify) onClose();
   }
