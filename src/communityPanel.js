@@ -6,7 +6,7 @@ import { linkTo, setAddress } from './links.js';
 /* Community screens: browse posted tracks, open one for its stats and
    leaderboard, race it, and post your own circuit from the drawing board. */
 
-const SCENERY_NAMES = { normal: 'Parkland', daytona: 'Daytona stands', mountain: 'Mountain cliff' };
+const SCENERY_NAMES = { normal: 'Parkland', daytona: 'Daytona stands', mountain: 'Mountain cliff', forest: 'Damp forest' };
 
 const fmt = (t) => {
   if (!Number.isFinite(t)) return '--:--.---';

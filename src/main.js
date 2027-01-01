@@ -258,6 +258,7 @@ const SCENERY_NOTES = {
   normal: 'Grass, trees and one grandstand.',
   daytona: 'Towering multi-tier stands and catchfences around the whole circuit.',
   mountain: 'Cliffside granite wall, stone parapet and deep alpine valley.',
+  forest: 'Damp road under tall trees, with light shafts, a stream and wooden rails.',
 };
 
 const DAMAGE_NOTES = {
@@ -1667,7 +1668,7 @@ function setupWorld() {
   posEl.textContent = rivals.rivals.length ? `${rivals.rivals.length + 1} / ${rivals.rivals.length + 1}` : (party.inParty() ? 'Party' : '—');
 
   stage.setSunTarget(phys.pos);
-  stage.setBounce(scenery === 'mountain' ? 1 : 0);
+  stage.setScenery(scenery);
   const { centre, radius } = track.area;
   stage.setShadeArea(centre, radius, () => [race.car?.group, race.rivals?.group, ...[...remoteCars.values()].map((rc) => rc.car.group)]);
 }

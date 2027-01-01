@@ -5,7 +5,7 @@
    localStorage in the browser when no server answers. Handlers take plain values and return
    { status, json } so each host can wrap them in its own request type. */
 
-const SCENERIES = ['normal', 'daytona', 'mountain'];
+const SCENERIES = ['normal', 'daytona', 'mountain', 'forest'];
 const HILL_SIZES = [6, 11, 16];
 const MAX_POINTS = 240;
 const MAX_TRACKS = 5000;

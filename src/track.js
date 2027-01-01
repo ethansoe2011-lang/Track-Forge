@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { runNow, shared } from './steps.js';
 import {
-  natureSteps, landMaterial, weather, buildTerrain, buildForest, buildWater, GrassField,
+  natureSteps, landMaterial, weather, dampRoad, buildTerrain, buildForest, buildWater, GrassField,
 } from './nature.js';
 import { joinParts } from './carkit.js';
+import { forestSteps, growForest } from './forest.js';
 
 // the land shader is the dearest one: draw it after the cars, trees and walls that hide parts of it
 const LAND_ORDER = 5;
@@ -177,8 +178,54 @@ function* roadTex({ base = 74, tint = [1, 1, 1.01], wet = false, snow = false, p
       line(0.482, 0.0095, yel);
       line(0.508, 0.0095, yel);
     }
+    if (paint === 'forest') {
+      // a dashed centre line: two dashes on every 16 m
+      for (const y of [0, 0.5]) {
+        g.fillStyle = 'rgba(214,214,206,0.86)';
+        g.fillRect(w * 0.4945, h * y, w * 0.011, h * 0.22);
+        for (let i = 0; i < 260; i++) {
+          g.fillStyle = col(base + (Math.random() - 0.5) * 20, 0.55);
+          g.fillRect(w * (0.4945 + Math.random() * 0.011), h * (y + Math.random() * 0.22), 1.6, 1.6 + Math.random() * 3);
+        }
+      }
+      // leaves blown to the edges, a few on the lanes
+      for (let i = 0; i < 420; i++) {
+        const in01 = Math.pow(Math.random(), 2.6) * (i % 12 ? 0.13 : 0.5);
+        leafBlot(g, w * (i % 2 ? in01 : 1 - in01), h * Math.random(), 2.2 + Math.random() * 3);
+      }
+    }
   }
   return roadPicture(c);
+}
+
+const LEAF_TONES = [[150, 84, 34], [122, 66, 28], [168, 110, 46], [96, 62, 34], [104, 96, 44]];
+function leafBlot(g, x, y, z) {
+  const [r, gr, b] = LEAF_TONES[(Math.random() * LEAF_TONES.length) | 0];
+  const v = 0.6 + Math.random() * 0.5;
+  g.fillStyle = `rgba(${r * v | 0},${gr * v | 0},${b * v | 0},0.95)`;
+  g.beginPath();
+  g.ellipse(x, y, z, z * (0.4 + Math.random() * 0.3), Math.random() * 3, 0, Math.PI * 2);
+  g.fill();
+}
+
+/* The edge of a forest road: old damp concrete that disappears under fallen leaves. */
+function forestShoulder() {
+  return canvasTex(256, 1024, (g, w, h) => {
+    g.fillStyle = '#4b4b45';
+    g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 14000; i++) {
+      const v = 46 + Math.random() * 62;
+      g.fillStyle = `rgba(${v},${v},${v * 0.93},0.4)`;
+      g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 3, 1 + Math.random() * 3);
+    }
+    for (let i = 0; i < 90; i++) {
+      g.fillStyle = `rgba(${52 + Math.random() * 20},${66 + Math.random() * 22},30,0.16)`;
+      g.beginPath();
+      g.ellipse(w * (0.35 + Math.random() * 0.7), Math.random() * h, 12 + Math.random() * 40, 20 + Math.random() * 60, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+    for (let i = 0; i < 1500; i++) leafBlot(g, w * (1 - Math.pow(Math.random(), 1.7)), Math.random() * h, 4 + Math.random() * 6);
+  });
 }
 
 /* Loose stone: rounded pebbles with a lit side and a shaded side. */
@@ -762,10 +809,14 @@ export class Track {
     yield* natureSteps();
     yield* mapSteps();
     const { jumps = [], hills = [], boosts = [], scenery = 'normal' } = layout;
+    if (scenery === 'forest' && !_maps.forestRoad) {
+      _maps.forestRoad = yield* roadTex({ base: 88, tint: [1.02, 1, 0.95], paint: 'forest', cracks: 4 });
+      _maps.forestShoulder = forestShoulder();
+    }
     this.halfWidth = halfWidth;
     this.limit = halfWidth + 4.2;
     this.jumpHalfWidth = halfWidth + 1.25;
-    this.scenery = ['normal', 'daytona', 'mountain'].includes(scenery) ? scenery : 'normal';
+    this.scenery = ['normal', 'daytona', 'mountain', 'forest'].includes(scenery) ? scenery : 'normal';
 
     // lay the loop out flat first, so hill positions match the board preview
     const flat = new THREE.CatmullRomCurve3(
@@ -828,7 +879,10 @@ export class Track {
     const pitSides = this.scenery === 'daytona' ? [this.insideSide]
       : this.scenery === 'mountain' ? [this.outsideSide]
         : [this.outsideSide, this.insideSide];
-    this.pit = this.choosePitLane(pitSides);
+    // in the forest the stream runs along the outside, where it has room, if the lane leaves it free
+    this.pit = this.scenery === 'forest'
+      ? this.choosePitLane([this.insideSide]) || this.choosePitLane([this.outsideSide])
+      : this.choosePitLane(pitSides);
     this.pitSide = this.pit ? this.pit.side : pitSides[0];
     this.pitWallIn = halfWidth + PIT_WALL_IN;
     this.pitWallOut = halfWidth + PIT_WALL_OUT;
@@ -1049,6 +1103,7 @@ export class Track {
   update(dt, cam = null) {
     if (this.boostMap) this.boostMap.offset.y -= dt * 1.6;
     if (this.grass && cam) this.grass.update(cam);
+    if (this.undergrowth && cam) this.undergrowth.update(cam);
   }
 
   /* Height and slope a jump ramp adds to the road at distance s and lateral offset lat. */
@@ -1524,25 +1579,29 @@ export class Track {
     const sampleLen = this.spacing;
     const isDaytona = this.scenery === 'daytona';
     const isMountain = this.scenery === 'mountain';
+    const isForest = this.scenery === 'forest';
+    const litter = isForest ? (yield* forestSteps()).litter : null;
 
     // the land: level around the circuit, rising to mountains farther out
     this.groundMat = landMaterial({
       snowLine: isMountain ? 165 : isDaytona ? 900 : 205,
       forest: isDaytona ? 0.9 : 1,
+      litter,
     });
     this.terrain = yield* buildTerrain(this, isMountain
       ? { base: -90, amp: 860, near: 150, far: 900, roll: 0, radius: 3000, floorCut: 0.17, material: this.groundMat }
+      : isForest ? { base: 0, amp: 330, near: 90, far: 620, roll: 9, radius: 2400, floorCut: 0.2, material: this.groundMat }
       : { base: 0, amp: isDaytona ? 210 : 560, near: 130, far: 1150, roll: 9, radius: 3000, floorCut: isDaytona ? 0.2 : 0.2, material: this.groundMat });
     this.terrain.mesh.renderOrder = LAND_ORDER;
     this.group.add(this.terrain.mesh);
 
     this.roadMat = new THREE.MeshStandardMaterial({
-      map: isMountain ? maps.mountainRoad : maps.asphalt,
+      map: isMountain ? maps.mountainRoad : isForest ? maps.forestRoad : maps.asphalt,
       roughness: 0.86,
       metalness: 0,
       envMapIntensity: 0.8,
     });
-    weather(this.roadMat, 0.2);
+    yield* dampRoad(this.roadMat, 0.2);
     const road = new THREE.Mesh(ribbon(samples, -hw, hw, 0.03, 0.03, this.length / 16), this.roadMat);
     road.receiveShadow = true;
     this.group.add(road);
@@ -1552,15 +1611,15 @@ export class Track {
     this.buildPitLane(hw);
 
     this.kerbMat = new THREE.MeshStandardMaterial({
-      vertexColors: !isMountain,
-      map: isMountain ? maps.mountainShoulder : null,
+      vertexColors: !isMountain && !isForest,
+      map: isMountain ? maps.mountainShoulder : isForest ? maps.forestShoulder : null,
       roughness: isMountain ? 0.92 : 0.55,
       metalness: isMountain ? 0 : 0.05,
       envMapIntensity: isMountain ? 0.4 : 0.7,
     });
     for (const side of [1, -1]) {
-      const geo = isMountain
-        ? ribbon(samples, side * hw, side * (hw + 1.25), 0.028, 0.015, this.length / 10)
+      const geo = isMountain || isForest
+        ? ribbon(samples, side * hw, side * (hw + 1.25), 0.028, 0.015, this.length / (isForest ? 5 : 10))
         : stripedRibbon(samples, side * hw, side * (hw + 1.25), 0.035, 0.085, 4, sampleLen);
       const mesh = new THREE.Mesh(geo, this.kerbMat);
       mesh.receiveShadow = true;
@@ -1572,13 +1631,13 @@ export class Track {
     this.buildBoosts();
     yield;
 
-    this.gravelMat = new THREE.MeshStandardMaterial({
+    this.gravelMat = isForest ? landMaterial({ side: THREE.DoubleSide, litter }) : new THREE.MeshStandardMaterial({
       map: isMountain ? maps.mountainShoulder : isDaytona ? maps.daytonaApron : maps.gravel,
       roughness: isDaytona ? 0.72 : 0.95,
       metalness: isDaytona ? 0.08 : 0,
       envMapIntensity: isDaytona ? 0.7 : 0.4,
     });
-    weather(this.gravelMat, 0.3);
+    if (!isForest) weather(this.gravelMat, 0.3);
     for (const side of [1, -1]) {
       // in Daytona mode, flip the inside/outside apron UVs so the blue infield stripe sits on the grass side
       const geo = ribbon(
@@ -1608,7 +1667,7 @@ export class Track {
 
     yield;
     const room = this.room;
-    if (!isMountain) {
+    if (!isMountain && !isForest) {
       this.grassSkirtMat = landMaterial({ side: THREE.DoubleSide, mow: isDaytona ? 7 : 0 });
       this.verges = {};
       const grassSkirtMat = this.grassSkirtMat;
@@ -1987,6 +2046,14 @@ export class Track {
     }
     if (this.scenery === 'mountain') {
       yield* this.addMountain(samples, hw, sampleLen);
+      return;
+    }
+    if (this.scenery === 'forest') {
+      this.footprints = [];
+      const pitSpot = this.placePitBuilding(hw);
+      this.addPitFootprints();
+      yield* growForest(this, LAND_ORDER);
+      if (pitSpot) this.addPitBuilding(pitSpot, hw);
       return;
     }
     yield* this.addNormalScenery(samples, hw, sampleLen);
@@ -3204,7 +3271,10 @@ export class Track {
     this.group.add(this.grass.group);
   }
 
-  setQuality(q) { if (this.grass) this.grass.setQuality(q); }
+  setQuality(q) {
+    if (this.grass) this.grass.setQuality(q);
+    if (this.undergrowth) this.undergrowth.setQuality(q);
+  }
 
   /* Match ground, road and vegetation to the selected environment. */
   setEnvironment(name) {
@@ -3215,26 +3285,33 @@ export class Track {
     const snowy = key === 'snowy';
     const isDaytona = this.scenery === 'daytona';
     const isMountain = this.scenery === 'mountain';
+    const isForest = this.scenery === 'forest';
 
     this.roadMat.map = snowy
       ? maps.snowRoad
-      : isMountain
+      : isForest ? maps.forestRoad : isMountain
         ? (wet ? maps.wetMountainRoad : maps.mountainRoad)
         : (wet ? maps.wetAsphalt : maps.asphalt);
-    this.roadMat.roughness = wet ? 0.2 : snowy ? 0.6 : 0.86;
+    this.roadMat.roughness = snowy ? 0.6 : 0.86;
     this.roadMat.metalness = 0;
-    this.roadMat.envMapIntensity = wet ? 1.6 : 0.8;
+    // under the trees the road never dries
+    const damp = snowy ? 0 : wet ? 1 : isForest ? 0.85 : 0;
+    this.roadMat.userData.uDamp.value = damp;
+    this.roadMat.envMapIntensity = wet && !isForest ? 1.6 : 0.8;
     this.roadMat.color.set(isMountain ? '#fff1e0' : '#ffffff');
     this.roadMat.needsUpdate = true;
 
-    this.gravelMat.map = snowy ? maps.snow : isMountain ? maps.mountainShoulder : isDaytona ? maps.daytonaApron : maps.gravel;
-    this.gravelMat.roughness = wet ? (isDaytona ? 0.32 : 0.55) : (isDaytona ? 0.72 : 0.95);
-    this.gravelMat.needsUpdate = true;
+    if (!isForest) {
+      this.gravelMat.map = snowy ? maps.snow : isMountain ? maps.mountainShoulder : isDaytona ? maps.daytonaApron : maps.gravel;
+      this.gravelMat.roughness = wet ? (isDaytona ? 0.32 : 0.55) : (isDaytona ? 0.72 : 0.95);
+      this.gravelMat.needsUpdate = true;
+    }
     if (this.outerApronMat) {
       this.outerApronMat.color.set(snowy ? '#d4dce6' : wet ? '#3e434a' : '#5c6167');
       this.outerApronMat.roughness = wet ? 0.25 : 0.75;
     }
 
+    if (isForest) this.kerbMat.map = snowy ? maps.snow : maps.forestShoulder;
     this.kerbMat.roughness = wet ? 0.3 : isMountain ? 0.9 : 0.55;
     this.kerbMat.envMapIntensity = wet ? 1.3 : isMountain ? 0.4 : 0.7;
 
@@ -3248,6 +3325,11 @@ export class Track {
       this.lampMat.emissiveIntensity = {
         sunny: 0.04, cloudy: 0.18, rainy: 2.2, snowy: 1.9, sunset: 1.4, evening: 4.2,
       }[key];
+      // reflectors on the forest rails
+      if (this.redMat) {
+        this.lampMat.emissiveIntensity *= 0.5;
+        this.redMat.emissiveIntensity = 0.35 + this.lampMat.emissiveIntensity;
+      }
     }
     return key;
   }

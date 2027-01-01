@@ -37,7 +37,7 @@ const LEVEL = {
   reverb: 0.28,
 };
 
-const SCENERIES = ['normal', 'daytona', 'mountain'];
+const SCENERIES = ['normal', 'daytona', 'mountain', 'forest'];
 const ENVIRONMENTS = ['sunny', 'cloudy', 'rainy', 'snowy', 'sunset', 'evening'];
 
 /* ── Smoothed parameter helper ──────────────────────────── */
@@ -1171,6 +1171,7 @@ export class GameAudio {
       normal: { f: 450, q: 0.6, lvl: 0.05, gust: 0.55 },
       daytona: { f: 380, q: 0.5, lvl: 0.03, gust: 0.35 },
       mountain: { f: 950, q: 0.8, lvl: 0.11, gust: 0.85 },
+      forest: { f: 620, q: 0.5, lvl: 0.04, gust: 0.5 },
     }[sc];
     let wf = W.f;
     let wl = W.lvl;
@@ -1196,6 +1197,18 @@ export class GameAudio {
       wh.connect(whG);
       this._lfo(g, 0.13, 420, wh.frequency);
       this._lfo(g, 0.047, 0.011, whG.gain);
+    }
+
+    /* the stream beside a forest road */
+    if (sc === 'forest') {
+      for (const [f, q, lvl, rate] of [[780, 0.7, 0.03, 0.09], [2300, 1.1, 0.016, 0.21]]) {
+        const bp = this._keep(g, this._filter('bandpass', f, q));
+        const bg = this._keep(g, this._gain(env === 'snowy' ? lvl * 0.5 : lvl, g.out));
+        white.connect(bp);
+        bp.connect(bg);
+        this._lfo(g, rate, lvl * 0.3, bg.gain);
+        this._lfo(g, rate * 3.1, f * 0.12, bp.frequency);
+      }
     }
 
     /* rain */
@@ -1245,7 +1258,7 @@ export class GameAudio {
       a.crowd = { level, cheer };
     }
 
-    a.birds = (sc === 'normal' && env === 'sunny') || (sc === 'mountain' && (env === 'sunny' || env === 'sunset'));
+    a.birds = ((sc === 'normal' || sc === 'forest') && env === 'sunny') || (sc === 'mountain' && (env === 'sunny' || env === 'sunset'));
     this.amb = a;
   }
 

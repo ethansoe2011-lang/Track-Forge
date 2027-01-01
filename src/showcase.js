@@ -76,7 +76,7 @@ export function createShowcase(stage, cover) {
     }
     stage.setSunTarget(car.group.position);
     const { centre, radius } = track.area;
-    stage.setBounce(0);
+    stage.setScenery(key.scenery);
     stage.setShadeArea(centre, radius, () => [car?.group]);
   }
 

@@ -6,7 +6,7 @@ import { runNow, shared } from './steps.js';
    Everything is generated here, so the game needs no image downloads. */
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const sstep = (a, b, v) => {
+export const sstep = (a, b, v) => {
   const t = clamp((v - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 };
@@ -66,7 +66,7 @@ function tile(x, y, period) {
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
-function tileFbm(x, y, period, octaves) {
+export function tileFbm(x, y, period, octaves) {
   let sum = 0;
   let amp = 0.5;
   let norm = 0;
@@ -198,7 +198,7 @@ function facets(x, y, px, py) {
 
 /* ── Textures ────────────────────────────────────────────── */
 
-function* dataTex(N, fill, { srgb = true, aniso = 8 } = {}) {
+export function* dataTex(N, fill, { srgb = true, aniso = 8 } = {}) {
   const data = new Uint8Array(N * N * 4);
   const out = [0, 0, 0, 255];
   for (let y = 0; y < N; y++) {
@@ -226,7 +226,7 @@ function* dataTex(N, fill, { srgb = true, aniso = 8 } = {}) {
 
 /* A canvas picture with see-through parts. The clear pixels take the picture's average
    colour, so leaf edges do not get a dark or white outline. */
-function cutout(w, h, draw) {
+export function cutout(w, h, draw) {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -589,7 +589,7 @@ const COVERAGE_GLSL = /* glsl */ `
 
 /* Leaves and grass: soft two-sided light from the plant's own normals, light shining
    through from behind, wind sway and snow cover. */
-function foliageMaterial(map, { sway = 0.02, alphaTest = 0.42, through = 0.55, size = [256, 256], snowTop = 0.75, instanceVary = true } = {}) {
+export function foliageMaterial(map, { sway = 0.02, alphaTest = 0.42, through = 0.55, size = [256, 256], snowTop = 0.75, instanceVary = true } = {}) {
   const mat = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide, alphaTest });
   mat.onBeforeCompile = (s) => {
     s.uniforms.uTime = NATURE.uTime;
@@ -651,8 +651,9 @@ function foliageMaterial(map, { sway = 0.02, alphaTest = 0.42, through = 0.55, s
   return mat;
 }
 
-/* The land itself: turf, bare rock on steep faces, scree, and snow on high ground. */
-export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 0, side = THREE.FrontSide, grassAmt = 1 } = {}) {
+/* The land itself: turf, bare rock on steep faces, scree, and snow on high ground.
+   litter: a picture of fallen leaves; with it the land is a forest floor of leaves and moss. */
+export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 0, side = THREE.FrontSide, grassAmt = 1, litter = null } = {}) {
   const t = natureTextures();
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, side });
   mat.userData.uSnowLine = { value: snowLine };
@@ -664,6 +665,7 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
       tGrass: { value: t.grass },
       tRock: { value: t.rock },
       tRelief: { value: reliefTexture() },
+      ...(litter && { tLitter: { value: litter } }),
       uSnowLine: mat.userData.uSnowLine,
     });
     s.vertexShader = s.vertexShader
@@ -673,8 +675,16 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
         varying vec3 vLN;
         varying vec2 vLand;`)
       .replace('#include <fog_vertex>', `#include <fog_vertex>
-        vLW = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
-        vLN = normalize( mat3( modelMatrix ) * objectNormal );
+        {
+          vec4 lp = vec4( transformed, 1.0 );
+          vec3 ln = objectNormal;
+          #ifdef USE_INSTANCING
+            lp = instanceMatrix * lp;
+            ln = mat3( instanceMatrix ) * ln;
+          #endif
+          vLW = ( modelMatrix * lp ).xyz;
+          vLN = normalize( mat3( modelMatrix ) * ln );
+        }
         vLand = aLand;`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
@@ -682,6 +692,7 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
         uniform sampler2D tGrass;
         uniform sampler2D tRock;
         uniform sampler2D tRelief;
+        ${litter ? 'uniform sampler2D tLitter;' : ''}
         uniform float uSnow;
         uniform float uWet;
         uniform float uSnowLine;
@@ -721,6 +732,14 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
           float soil = smoothstep( 0.62, 0.8, n2.g * 0.6 + dry * 0.42 ) * ${mow > 0 ? '0.0' : '0.55'};
           grass = mix( grass, vec3( 0.17, 0.125, 0.078 ) * ( 0.6 + n2.b ), soil );
 
+          ${litter ? `
+          // fallen leaves and needles, with moss where the damp stays
+          vec3 lfA = texture2D( tLitter, vLW.xz * 0.34 ).rgb;
+          vec3 lfB = texture2D( tLitter, vLW.zx * vec2( 0.093, -0.093 ) + n1.rg * 0.4 ).rgb;
+          vec3 moss = vec3( 0.07, 0.1, 0.026 ) * ( 0.5 + gA.g * 5.0 ) * ( 0.62 + n2.b * 0.7 );
+          float mossM = smoothstep( 0.44, 0.62, n2.r * 0.55 + n1.g * 0.28 + n2.b * 0.22 );
+          grass = mix( mix( lfA, lfB, clamp( 0.25 + dist * 0.01, 0.25, 0.85 ) ) * ( 0.6 + n2.b * 0.7 ), moss, mossM * 0.9 );` : ''}
+
           // rock, laid on from three sides so cliffs do not smear
           float slope = 1.0 - N.y;
           float edge = slope + ( n2.r - 0.5 ) * 0.3 + ${rockiness.toFixed(2)};
@@ -753,6 +772,9 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
           grass = mix( grass, vec3( 0.036, 0.055, 0.026 ) * ( 0.55 + n2.b * 1.1 + gA.g ), woods * ${forest.toFixed(2)} );` : ''}
           vec3 col = mix( grass, rock, rockM );
           landH = mix( landH, rk.a * 1.6, rockM );
+          ${litter ? `
+          // moss grows on the flat side of damp stone
+          col = mix( col * mix( 1.0, 0.52, rockM ), moss, rockM * 0.85 * smoothstep( 0.42, 0.78, N.y + ( n2.r - 0.5 ) * 0.9 + ( rk.a - 0.5 ) * 0.5 ) );` : ''}
           col *= 0.62 + 0.76 * clamp( gully, 0.0, 1.0 );
 
           // snow settles on high ground and flat ledges, less on sheer faces
@@ -785,7 +807,7 @@ export function landMaterial({ snowLine = 1e4, rockiness = 0, mow = 0, forest = 
           }
         }`);
   };
-  mat.customProgramCacheKey = () => `land:${rockiness}:${mow}:${forest}:${side}:${grassAmt}`;
+  mat.customProgramCacheKey = () => `land:${rockiness}:${mow}:${forest}:${side}:${grassAmt}:${!!litter}`;
   return mat;
 }
 
@@ -807,6 +829,58 @@ export function weather(mat, amount = 0.35) {
         }`);
   };
   mat.customProgramCacheKey = () => `weather:${amount}`;
+  return mat;
+}
+
+/* How water lies on a road after rain: green is the roughness (glassy pools, a thin film on the
+   stones, and drier crowns), blue is how deep the water stands. */
+const dampSteps = shared(function* damp() {
+  return yield* dataTex(256, (u, v, o) => {
+    const hollow = tileFbm(u * 5 + 2.2, v * 5 + 6.1, 5, 5) * 0.72 + tileFbm(u * 17, v * 17 + 3.3, 17, 3) * 0.28;
+    const pool = sstep(0.5, 0.6, hollow);
+    const grain = tileFbm(u * 64, v * 64, 64, 2);
+    o[0] = hollow * 255;
+    o[1] = ((1 - pool) * (0.3 + grain * 0.34 + sstep(0.5, 0.32, hollow) * 0.2) + pool * 0.05) * 255;
+    o[2] = pool * 255;
+  }, { srgb: false });
+});
+
+/* A road that can be damp: mat.userData.uDamp goes from 0 (dry, as painted) to 1 (rain).
+   How much it mirrors goes into the alpha of the picture, for the reflections in post.js. */
+export function* dampRoad(mat, amount = 0.2) {
+  const damp = yield* dampSteps();
+  const uDamp = mat.userData.uDamp = { value: 0 };
+  weather(mat, amount);
+  const stains = mat.onBeforeCompile;
+  mat.onBeforeCompile = (s) => {
+    stains(s);
+    s.uniforms.tDamp = { value: damp };
+    s.uniforms.uDamp = uDamp;
+    s.fragmentShader = s.fragmentShader
+      .replace('uniform sampler2D tNoise;', `uniform sampler2D tNoise;
+        uniform sampler2D tDamp;
+        uniform float uDamp;
+        float dampK;
+        float dampR;`)
+      .replace('#include <roughnessmap_fragment>', `
+        dampK = 0.0;
+        dampR = 1.0;
+        if ( uDamp > 0.0 ) {
+          // two sizes of the same map, so the pools never repeat along the road
+          vec4 d1 = texture2D( tDamp, vWthr.xz * 0.061 );
+          vec4 d2 = texture2D( tDamp, vWthr.zx * vec2( 0.0193, -0.0193 ) + 0.41 );
+          // tyres have worn shallow ruts that hold the water
+          float rut = smoothstep( 0.07, 0.0, abs( abs( vMapUv.x - 0.5 ) - 0.23 ) );
+          float pool = clamp( d1.b * smoothstep( 0.3, 0.5, d2.r + rut * 0.14 ) + d2.b * 0.75, 0.0, 1.0 );
+          dampK = uDamp * mix( 0.5 + 0.3 * ( 1.0 - d1.g ), 1.0, pool );
+          dampR = mix( d1.g, 0.05, pool );
+          diffuseColor.rgb *= 1.0 - dampK * 0.42;
+        }
+        float roughnessFactor = mix( roughness, dampR, uDamp );`)
+      .replace('#include <opaque_fragment>', `#include <opaque_fragment>
+        gl_FragColor.a = 1.0 - dampK * 0.95;`);
+  };
+  mat.customProgramCacheKey = () => `damp:${amount}`;
   return mat;
 }
 
@@ -886,10 +960,10 @@ export function* buildTerrain(track, {
 
 /* ── Trees ───────────────────────────────────────────────── */
 
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
+export const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
 /* A flat card with its own rounded normals. origin at one edge, reaching along `dir`. */
-function card(list, o, dir, side, normal, uv = [0, 0, 1, 1]) {
+export function card(list, o, dir, side, normal, uv = [0, 0, 1, 1]) {
   const a = o.clone().addScaledVector(side, -0.5);
   const b = o.clone().addScaledVector(side, 0.5);
   const c = b.clone().add(dir);
@@ -904,8 +978,8 @@ function card(list, o, dir, side, normal, uv = [0, 0, 1, 1]) {
   list.uv.push(u0, v0, u1, v0, u1, v1, u0, v1);
   list.idx.push(n, n + 1, n + 2, n, n + 2, n + 3);
 }
-const cards = () => ({ pos: [], nor: [], uv: [], idx: [] });
-function toGeo(l) {
+export const cards = () => ({ pos: [], nor: [], uv: [], idx: [] });
+export function toGeo(l) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(l.pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(l.nor, 3));
@@ -914,7 +988,7 @@ function toGeo(l) {
   return g;
 }
 
-function limbGeo(from, to, r0, r1, sides = 7) {
+export function limbGeo(from, to, r0, r1, sides = 7) {
   const dir = to.clone().sub(from);
   const len = dir.length();
   const g = new THREE.CylinderGeometry(r1, r0, len, sides, 1, true);
@@ -927,7 +1001,7 @@ function limbGeo(from, to, r0, r1, sides = 7) {
 }
 
 /* Fir about 10 m tall: whorls of drooping branches around a tapering trunk. */
-function firGeometry() {
+export function firGeometry() {
   const H = 10;
   const trunk = limbGeo(V(0, -0.4, 0), V(0, H * 0.97, 0), 0.2, 0.025, 7);
   const l = cards();
@@ -957,7 +1031,7 @@ function firGeometry() {
 }
 
 /* The painted core gives the fir a dense heart. */
-function firCore() {
+export function firCore() {
   const l = cards();
   const norm = (p) => V(p.x * 0.8, 0.6, p.z * 0.8).normalize();
   for (const a of [0.3, 0.3 + Math.PI / 2]) {
@@ -1008,7 +1082,7 @@ function oakGeometry() {
 }
 
 /* A low shrub made of the same leaf sprays. */
-function shrubGeometry() {
+export function shrubGeometry() {
   const l = cards();
   const norm = (p) => V(p.x, p.y * 0.7 + 0.45, p.z).normalize();
   for (let k = 0; k < 22; k++) {
@@ -1039,7 +1113,7 @@ function farGeometry(kind) {
 const _d = new THREE.Object3D();
 const _c = new THREE.Color();
 
-function plant(geo, mat, spots, { cast = false, receive = false, tint = null, cull = false } = {}) {
+export function plant(geo, mat, spots, { cast = false, receive = false, tint = null, cull = false } = {}) {
   const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, spots.length));
   mesh.count = spots.length;
   spots.forEach((s, i) => {
@@ -1061,7 +1135,7 @@ function plant(geo, mat, spots, { cast = false, receive = false, tint = null, cu
 
 /* Plants split into square plots, so plots behind the camera or outside the shadow
    area cost nothing. */
-function plots(list, size = 110) {
+export function plots(list, size = 110) {
   const cells = new Map();
   for (const s of list) {
     const key = `${Math.floor(s.x / size)}|${Math.floor(s.z / size)}`;

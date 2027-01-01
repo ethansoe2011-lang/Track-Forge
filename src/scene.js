@@ -111,6 +111,32 @@ export const ENVIRONMENTS = {
   },
 };
 
+/* The same weather, seen from the floor of a dense, damp forest: mist between the trunks that
+   thickens with the distance, little light from the sky, and sun only where the leaves let it
+   through. rays: how bright that sun is in the mist. */
+const MIST = {
+  sunny: ['#8f9777', 1], cloudy: ['#8a9893', 0.55], rainy: ['#66746f', 0.35],
+  snowy: ['#b4bfc4', 0.5], sunset: ['#b08a6c', 1.1], evening: ['#15202c', 0.6],
+};
+const mixed = (a, b, k) => `#${new THREE.Color(a).lerp(new THREE.Color(b), k).getHexString()}`;
+function inForest(name, e) {
+  const [mist, rays] = MIST[name];
+  const night = e.stars > 0.5;
+  return {
+    ...e,
+    fog: mist, fogNear: 24, fogFar: e.rain || e.snow ? 250 : 330,
+    horizon: mixed(mist, e.horizon, 0.15), mid: mixed(e.mid, mist, 0.8), top: mixed(e.top, mist, 0.6), below: mist,
+    sunDir: name === 'sunset' ? [0.66, 0.34, -0.42] : e.sunDir,
+    sunIntensity: e.sunIntensity * (night ? 1.4 : 1.5),
+    hemiSky: mixed(e.hemiSky, night ? '#4d6a80' : '#9fb59a', 0.5), hemiGround: mixed(e.hemiGround, '#2c3320', 0.6),
+    hemiIntensity: e.hemiIntensity * (night ? 1.7 : e.rain ? 1.55 : 0.95),
+    envIntensity: e.envIntensity * 0.7,
+    bloom: e.bloom + 0.06,
+    rays,
+  };
+}
+const WORLDS = { forest: Object.fromEntries(Object.entries(ENVIRONMENTS).map(([k, e]) => [k, inForest(k, e)])) };
+
 function skyMaterial() {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -483,12 +509,14 @@ export function createStage() {
 
   // pixels: the most the scene may draw, so 4K and Retina screens do not slow the game down
   const QUALITY = {
-    low: { pixelRatio: 0.7, pixels: 0.9e6, shadows: false, shadowSize: 512, bloom: false, samples: 0 },
-    medium: { pixelRatio: 1, pixels: 2.1e6, shadows: true, shadowSize: 1024, bloom: false, samples: 2 },
-    high: { pixelRatio: 2, pixels: 3.7e6, shadows: true, shadowSize: 2048, bloom: true, samples: 4 },
+    low: { pixelRatio: 0.7, pixels: 0.9e6, shadows: false, shadowSize: 512, bloom: false, samples: 0, reflect: false },
+    medium: { pixelRatio: 1, pixels: 2.1e6, shadows: true, shadowSize: 1024, bloom: false, samples: 2, reflect: true },
+    high: { pixelRatio: 2, pixels: 3.7e6, shadows: true, shadowSize: 2048, bloom: true, samples: 4, reflect: true },
   };
   let qualityKey = 'high';
   let envKey = 'sunny';
+  let scenery = 'normal';
+  const look = () => (WORLDS[scenery] || ENVIRONMENTS)[envKey];
 
   /* ── Drawing size: follows the window, the quality level and the measured frame rate ── */
   const pace = { scale: 1, last: 0, sum: 0, n: 0, good: 0, wait: 0, before: 0 };
@@ -554,12 +582,28 @@ export function createStage() {
   }
 
   function applyWeatherVisibility() {
-    const q = QUALITY[qualityKey];
-    const e = ENVIRONMENTS[envKey];
+    const e = look();
     skyMat.uniforms.uCover.value = e.cloudCover;
     weather.rain.visible = e.rain > 0;
     weather.snow.visible = e.snow > 0;
     bloom.strength = e.bloom;
+    applyEffects();
+  }
+
+  /* Wet roads mirror the picture, and sun in forest mist shows as shafts of light. */
+  const shafts = {
+    sun, wide, direction: sunDir, color: new THREE.Color(),
+    floor: () => camera.position.y - 2,
+  };
+  function applyEffects() {
+    const e = look();
+    const q = QUALITY[qualityKey];
+    shafts.color.set(e.sunColor).multiplyScalar(e.sunIntensity * 0.0105 * (e.rays || 0));
+    post.setEffects({
+      reflect: q.reflect && (scenery === 'forest' || e.rain > 0) && !e.snow,
+      rays: q.shadows && e.rays ? shafts : null,
+      steps: q.bloom ? 1 : 0.6,
+    });
   }
 
   function setQuality(name) {
@@ -567,6 +611,7 @@ export function createStage() {
     const q = QUALITY[qualityKey];
     pace.scale = 1;
     pace.before = 0;
+    applyEffects();
     resizeTargets();
     bloom.enabled = q.bloom;
     sun.castShadow = q.shadows;
@@ -590,22 +635,35 @@ export function createStage() {
   let bounce = 0;
   const warmRock = new THREE.Color('#b3a183');
   function aimBounce() {
-    const e = ENVIRONMENTS[envKey];
+    const e = look();
     hemi.color.set(e.hemiSky);
     hemi.groundColor.set(e.hemiGround).lerp(warmRock, bounce * (e.stars > 0.5 || e.snow ? 0 : 0.7));
     hemi.intensity = e.hemiIntensity + e.sunIntensity * 0.34 * bounce;
   }
-  const setBounce = (k) => { bounce = k; aimBounce(); };
+
+  // the surroundings change the light as well: cliffs throw it back, a forest keeps it out
+  function setScenery(name) {
+    if (name === scenery) return;
+    const before = look();
+    scenery = name;
+    bounce = name === 'mountain' ? 1 : 0;
+    if (look() === before) aimBounce();
+    else setEnvironment(envKey);
+  }
 
   function setEnvironment(name) {
     envKey = ENVIRONMENTS[name] ? name : 'sunny';
-    const e = ENVIRONMENTS[envKey];
+    const e = look();
+    const woods = scenery === 'forest';
+    // the edges of leaf shadows are fine already; a wider blur would only make them grainy
+    sun.shadow.radius = woods ? 1 : 2.2;
     sunDir.set(...e.sunDir).normalize();
 
     applySky(skyMat, e);
     applySky(envSkyMat, e);
     envSkyMat.uniforms.uCover.value = e.cloudCover;
-    envTrees.material.color.set(name === 'snowy' ? '#8d99a4' : '#1c2618').multiplyScalar(e.stars > 0.5 ? 0.15 : 1);
+    envTrees.material.color.set(name === 'snowy' ? '#8d99a4' : woods ? '#2a3524' : '#1c2618').multiplyScalar(e.stars > 0.5 ? 0.15 : 1);
+    envTrees.scale.y = woods ? 5 : 1;
     envRoad.material.color.set(name === 'snowy' ? '#9aa4b0' : '#2f3032').multiplyScalar(e.stars > 0.5 ? 0.2 : 1);
     NATURE.uSunDir.value.copy(sunDir);
     NATURE.uSunCol.value.set(e.sunColor).multiplyScalar(e.sunIntensity * 0.32);
@@ -853,7 +911,7 @@ export function createStage() {
     bloom,
     setSunTarget,
     setShadeArea,
-    setBounce,
+    setScenery,
     setQuality,
     setEnvironment,
     getEnvironment: () => envKey,
