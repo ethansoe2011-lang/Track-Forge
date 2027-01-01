@@ -276,7 +276,7 @@ export function createPost(renderer, scene, camera) {
   function drawReflections() {
     const u = mirror.uniforms;
     u.uUp.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
-    u.uSteps.value = Math.round(30 * effects.steps);
+    u.uSteps.value = Math.round(24 * effects.steps);
     draw(mirror, target.texture, target.width, target.height, wetA);
     // a wet road smears what it mirrors toward you
     blur(wetA, wetB, 0, 1.15);
@@ -292,7 +292,7 @@ export function createPost(renderer, scene, camera) {
     u.uWide.value.copy(wide.shadow.matrix);
     u.uSun.value.copy(direction);
     u.uFloor.value = floor();
-    u.uSteps.value = Math.round(30 * effects.steps);
+    u.uSteps.value = Math.round(24 * effects.steps);
     draw(rays, null, 1, 1, airA);
     blur(airA, airB, 0.9, 0);
     blur(airB, airA, 0, 0.9);

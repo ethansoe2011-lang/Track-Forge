@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { createPost } from './post.js';
-import { NATURE, noiseSteps } from './nature.js';
+import { NATURE, noiseSteps, dampness } from './nature.js';
 import { runNow, runSlowly } from './steps.js';
 
 export const SUN_DIR = new THREE.Vector3(0.5, 0.62, -0.42).normalize();
 
 const UP = new THREE.Vector3(0, 1, 0);
 const NEAR_SHADE = 62;  // metres from the middle to the side of the sharp shadow square
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const SUN_FAR = 380;    // metres from that middle to the sun's camera
 
 /* When a scene has two directional lights with shadows, the second one only lends its shadow
@@ -51,6 +52,19 @@ const SUN_FAR = 380;    // metres from that middle to the sun's camera
   THREE.ShaderChunk.shadowmap_vertex = chunk.replace(was, `
       shadowWorldPosition = worldPosition + vec4( shadowWorldNormal * directionalLightShadows[ i ].shadowNormalBias
         * ( dot( shadowWorldNormal, vec3( directionalShadowMatrix[ i ][ 0 ].z, directionalShadowMatrix[ i ][ 1 ].z, directionalShadowMatrix[ i ][ 2 ].z ) ) > 0.0 ? - 1.0 : 1.0 ), 0 );`);
+}
+
+/* One sample is enough where a material asks for it: the graphics chip blends its four texels. */
+{
+  const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+  const five = /shadow = \(\s*texture\( shadowMap, vec3\( shadowCoord\.xy \+ vogelDiskSample\( 0, 5, phi \)[\s\S]*?\) \* 0\.2;/;
+  if (!five.test(chunk)) console.error('scene: the soft shadow shader of three.js has changed');
+  THREE.ShaderChunk.shadowmap_pars_fragment = chunk.replace(five, `
+    #ifdef ONE_TAP
+      shadow = texture( shadowMap, shadowCoord.xyz );
+    #else
+      $&
+    #endif`);
 }
 
 /* Environment presets: sky, light, fog, clouds, weather and road feel. */
@@ -135,7 +149,15 @@ function inForest(name, e) {
     rays,
   };
 }
-const WORLDS = { forest: Object.fromEntries(Object.entries(ENVIRONMENTS).map(([k, e]) => [k, inForest(k, e)])) };
+/* In the open the air is clearer: shafts only show between trees, stands and peaks. */
+const RAYS = {
+  normal: { sunny: 0.34, cloudy: 0.2, sunset: 0.5, evening: 0.3 },
+  daytona: { sunny: 0.22, sunset: 0.5, evening: 0.35 },
+  mountain: { sunny: 0.42, cloudy: 0.25, sunset: 0.45, evening: 0.4 },
+};
+const world = (change) => Object.fromEntries(Object.entries(ENVIRONMENTS).map(([k, e]) => [k, change(k, e)]));
+const WORLDS = { forest: world(inForest) };
+for (const name of Object.keys(RAYS)) WORLDS[name] = world((k, e) => ({ ...e, rays: RAYS[name][k] || 0 }));
 
 function skyMaterial() {
   return new THREE.ShaderMaterial({
@@ -519,7 +541,7 @@ export function createStage() {
   const look = () => (WORLDS[scenery] || ENVIRONMENTS)[envKey];
 
   /* ── Drawing size: follows the window, the quality level and the measured frame rate ── */
-  const pace = { scale: 1, last: 0, sum: 0, n: 0, good: 0, wait: 0, before: 0 };
+  const pace = { scale: 1, last: 0, sum: 0, n: 0, good: 0, wait: 0, before: 0, from: 1, beat: 16.7, patience: 24, grown: false };
 
   function resizeTargets() {
     const w = window.innerWidth;
@@ -536,7 +558,8 @@ export function createStage() {
   function resizeScene() {
     const q = QUALITY[qualityKey];
     const ratio = renderer.getPixelRatio();
-    const k = ratio * pace.scale;
+    // leaves are the dearest pixels there are, and mist hides the small loss of sharpness
+    const k = ratio * pace.scale * (scenery === 'forest' ? 0.91 : 1);
     // dense screens hide edges by themselves, so two samples are enough there
     const samples = ratio >= 1.6 ? Math.min(2, q.samples) : q.samples;
     post.setSize(Math.max(2, Math.round(window.innerWidth * k)), Math.max(2, Math.round(window.innerHeight * k)), samples);
@@ -549,34 +572,56 @@ export function createStage() {
     resizeScene();
   }
 
-  /* Watch the frame rate and draw fewer pixels when it falls under about 50 a second.
-     The size grows back slowly once frames are on time again. */
+  /* Watch the frame times and draw fewer pixels when frames come late. What is on time depends
+     on the screen: 16.7 ms at 60 Hz, 8.3 ms at 120 Hz. A fast screen that gets every second or
+     third frame late stutters, even at 80 frames a second. The size grows back slowly once
+     frames are on time again; each time that turns out to be too much, the next try waits
+     longer, because a change of size is a small hitch of its own. */
+  const WINDOW = 40;
+  const times = new Float32Array(WINDOW);
   function keepPace(now) {
     const dt = now - pace.last;
     pace.last = now;
     if (dt <= 0 || dt > 180) return;
+    times[pace.n] = dt;
     pace.sum += dt;
-    if (++pace.n < 40) return;
+    if (++pace.n < WINDOW) return;
     const avg = pace.sum / pace.n;
     pace.sum = 0;
     pace.n = 0;
+    // the pace of the screen: the shortest steady frame time seen so far
+    times.sort();
+    pace.beat = clamp(Math.min(pace.beat, times[WINDOW >> 2]), 8, 16.7);
+    const late = avg > pace.beat * 1.2;
+    // for more than 60 frames a second the picture only gets a little softer
+    const least = avg > 20 ? 0.55 : 0.72;
     if (pace.before) {
-      // no faster with fewer pixels: the pixels were not the problem, so give them back
       const helped = avg < pace.before * 0.96;
+      if (!helped && late && pace.scale > least + 0.01) {
+        // a screen shows whole frames only, so a first step can be too small to see
+        setScale(Math.max(least, pace.scale * 0.85));
+        return;
+      }
       pace.before = 0;
-      if (!helped && avg > 20) {
-        setScale(Math.min(1, pace.scale / 0.85));
-        pace.wait = 30;
+      if (!helped && late) {
+        // no faster with fewer pixels: the pixels were not the problem, so give them back
+        setScale(pace.from);
+        pace.wait = pace.patience * 2;
+        pace.patience = Math.min(400, pace.patience * 3);
         return;
       }
     }
     if (pace.wait > 0) pace.wait--;
-    if (avg > 20 && pace.scale > 0.56 && !pace.wait) {
+    if (late && pace.scale > least + 0.01 && !pace.wait) {
+      if (pace.grown) pace.patience = Math.min(400, pace.patience * 3);
+      pace.grown = false;
       pace.before = avg;
-      setScale(Math.max(0.55, pace.scale * 0.85));
-    } else if (avg < 17.4 && pace.scale < 1 && ++pace.good > 12) {
+      pace.from = pace.scale;
+      setScale(Math.max(least, pace.scale * 0.85));
+    } else if (avg < pace.beat * 1.045 && pace.scale < 1 && ++pace.good > pace.patience) {
+      pace.grown = true;
       setScale(Math.min(1, pace.scale * 1.09));
-    } else if (avg >= 17.4) {
+    } else if (avg >= pace.beat * 1.045) {
       pace.good = 0;
     }
   }
@@ -600,7 +645,7 @@ export function createStage() {
     const q = QUALITY[qualityKey];
     shafts.color.set(e.sunColor).multiplyScalar(e.sunIntensity * 0.0105 * (e.rays || 0));
     post.setEffects({
-      reflect: q.reflect && (scenery === 'forest' || e.rain > 0) && !e.snow,
+      reflect: q.reflect && dampness(scenery, envKey) > 0,
       rays: q.shadows && e.rays ? shafts : null,
       steps: q.bloom ? 1 : 0.6,
     });
@@ -647,8 +692,8 @@ export function createStage() {
     const before = look();
     scenery = name;
     bounce = name === 'mountain' ? 1 : 0;
-    if (look() === before) aimBounce();
-    else setEnvironment(envKey);
+    resizeScene();
+    if (look() !== before) setEnvironment(envKey);
   }
 
   function setEnvironment(name) {
@@ -718,9 +763,10 @@ export function createStage() {
 
   /* The part of the world that the wide shadow covers; movers() lists what must not leave a
      shadow in it, because it drives away. */
-  const setShadeArea = (centre, radius, movers) => {
+  const setShadeArea = (centre, radius, movers, planting) => {
     shade.area = { centre: centre.clone(), radius };
     shade.movers = movers;
+    shade.planting = planting;
     shade.stale = true;
   };
 
@@ -745,7 +791,9 @@ export function createStage() {
     for (const m of shade.movers()) {
       m?.traverse((o) => { if (o.castShadow && !o.isLight) { o.castShadow = false; muted.push(o); } });
     }
+    shade.planting?.forShade(true);
     post.rehearse();
+    shade.planting?.forShade(false);
     for (const o of muted) o.castShadow = true;
   }
 
@@ -948,7 +996,13 @@ export function createStage() {
       keepShaders();
       if (!wanted()) return;
       const culled = [];
+      const hidden = [];
       scene.traverse((o) => {
+        // plots that are too far away to show now are sent to the chip as well, not while you drive
+        if (o.userData.plot && !o.visible) {
+          o.visible = true;
+          hidden.push(o);
+        }
         if (!o.frustumCulled) return;
         o.frustumCulled = false;
         culled.push(o);
@@ -956,6 +1010,7 @@ export function createStage() {
       post.rehearse();
       also();
       for (const o of culled) o.frustumCulled = true;
+      for (const o of hidden) o.visible = false;
       this.render(false);
     },
     get drawScale() { return pace.scale; },

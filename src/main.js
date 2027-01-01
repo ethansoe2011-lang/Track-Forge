@@ -1670,7 +1670,7 @@ function setupWorld() {
   stage.setSunTarget(phys.pos);
   stage.setScenery(scenery);
   const { centre, radius } = track.area;
-  stage.setShadeArea(centre, radius, () => [race.car?.group, race.rivals?.group, ...[...remoteCars.values()].map((rc) => rc.car.group)]);
+  stage.setShadeArea(centre, radius, () => [race.car?.group, race.rivals?.group, ...[...remoteCars.values()].map((rc) => rc.car.group)], track.planting);
 }
 
 function teardown() {

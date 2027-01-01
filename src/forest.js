@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { shared } from './steps.js';
 import {
   NATURE, natureTextures, dataTex, cutout, tileFbm, sstep, landMaterial, foliageMaterial, card, cards, toGeo, limbGeo, V,
-  firGeometry, firCore, shrubGeometry, plant, plots, buildForest, GrassField,
+  firGeometry, firCore, shrubGeometry, farGeometry, plant, plots, buildForest, GrassField,
 } from './nature.js';
 
 /* ── Forest scenery ──
@@ -16,7 +16,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const rnd = Math.random;
 const TAU = Math.PI * 2;
 const rgb = (r, g, b, a = 1) => `rgba(${r | 0},${g | 0},${b | 0},${a})`;
-const fbm = (x, z) => tileFbm(x + 400, z + 400, 4096, 3) * 2 - 1;
+export const fbm = (x, z) => tileFbm(x + 400, z + 400, 4096, 3) * 2 - 1;
 
 const BANK = 54;          // metres from the rail to the outer edge of the banks
 const STREAM = [2, 13.6]; // the water, in metres from the rail
@@ -153,6 +153,40 @@ export const forestSteps = shared(function* paint() {
 
 /* ── Plants and stones ───────────────────────────────────── */
 
+/* Limbs are kept as [from, to, r0, r1, sides]. The far version drops twigs and has fewer sides. */
+const trunkOf = (limbs) => mergeGeometries(limbs.map((l) => limbGeo(...l)));
+const slimTrunk = (limbs, twig = 0.06) => mergeGeometries(limbs.filter((l) => l[2] > twig).map(([a, b, r0, r1]) => limbGeo(a, b, r0, r1, 4)));
+
+/* The same crown with half of its leaf cards, each a little larger. */
+function thin(geo, grow) {
+  const p = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  const l = cards();
+  const c = V(0, 0, 0);
+  const v = V(0, 0, 0);
+  for (let q = 0; q < p.count; q += 8) {
+    c.set(0, 0, 0);
+    for (let k = 0; k < 4; k++) c.add(v.fromBufferAttribute(p, q + k));
+    c.multiplyScalar(0.25);
+    const o = l.pos.length / 3;
+    for (let k = 0; k < 4; k++) {
+      v.fromBufferAttribute(p, q + k).sub(c).multiplyScalar(grow).add(c);
+      l.pos.push(v.x, v.y, v.z);
+      l.nor.push(nor.getX(q + k), nor.getY(q + k), nor.getZ(q + k));
+      l.uv.push(uv.getX(q + k), uv.getY(q + k));
+    }
+    l.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+  }
+  return toGeo(l);
+}
+
+export const treeOf = (limbs, l, grow) => {
+  const leaves = toGeo(l);
+  return { trunk: trunkOf(limbs), slim: slimTrunk(limbs), leaves, few: thin(leaves, grow) };
+};
+
+export const limb = (...args) => args;
 const jitter = (k) => V(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).multiplyScalar(k);
 
 /* A cloud of leaf sprays round a point, with normals that point away from `heart`. */
@@ -177,13 +211,13 @@ function leafCloud(l, c, r, count, size, heart) {
 }
 
 /* An old broadleaf tree about 18 m tall. Its crown hangs over toward +x: the road. */
-function archTree(high, girth) {
+export function archTree(high, girth) {
   const fork = V(0.3 + rnd() * 0.7, high, rnd() - 0.5);
   const knee = V(fork.x * 0.1 - 0.1 + rnd() * 0.3, 2.3, fork.z * 0.2);
   const woods = [
-    limbGeo(V(0, -0.9, 0), knee, 0.56 * girth, 0.36 * girth, 10),
-    limbGeo(knee.clone().add(V(0, -0.08, 0)), fork, 0.37 * girth, 0.27 * girth, 10),
-    limbGeo(fork.clone().add(V(0, -0.1, 0)), V(1.6, 13.5, fork.z), 0.27 * girth, 0.06, 8),
+    limb(V(0, -0.9, 0), knee, 0.56 * girth, 0.36 * girth, 10),
+    limb(knee.clone().add(V(0, -0.08, 0)), fork, 0.37 * girth, 0.27 * girth, 10),
+    limb(fork.clone().add(V(0, -0.1, 0)), V(1.6, 13.5, fork.z), 0.27 * girth, 0.06, 8),
   ];
   const l = cards();
   const heart = V(3, 11.5, 0);
@@ -197,7 +231,7 @@ function archTree(high, girth) {
     const from = fork.clone().lerp(V(1.6, 13.5, fork.z), f * Math.max(0, (tip.y - 8) / 8));
     const mid = from.clone().lerp(tip, 0.5).add(V(0, 0.5 + rnd() * 0.5, 0));
     const r = (0.07 + rnd() * 0.05) * girth;
-    woods.push(limbGeo(from, mid, r * 1.5, r, 6), limbGeo(mid, tip, r, 0.02, 5));
+    woods.push(limb(from, mid, r * 1.5, r, 6), limb(mid, tip, r, 0.02, 5));
     leafCloud(l, tip, 2.3 + rnd() * 0.8, 20, 2.5, heart);
   }
   // lower sprays on the sides and the back, where no car passes under them
@@ -205,15 +239,15 @@ function archTree(high, girth) {
     const a = Math.PI * (0.45 + (i / 5) * 1.1) + (rnd() - 0.5) * 0.3;
     const out = 2.4 + rnd() * 2.4;
     const tip = V(Math.cos(a) * out, 5.4 + rnd() * 3, Math.sin(a) * out);
-    woods.push(limbGeo(knee.clone().lerp(fork, 0.5 + rnd() * 0.5), tip, 0.07, 0.015, 5));
+    woods.push(limb(knee.clone().lerp(fork, 0.5 + rnd() * 0.5), tip, 0.07, 0.015, 5));
     leafCloud(l, tip, 1.3 + rnd() * 0.6, 11, 1.9, V(0, 7, 0));
   }
-  return { trunk: mergeGeometries(woods), leaves: toGeo(l) };
+  return treeOf(woods, l, 1.4);
 }
 
 function birchTree() {
   const top = V(0.7, 13.6, 0.2);
-  const woods = [limbGeo(V(0, -0.5, 0), V(0.25, 7, 0.1), 0.17, 0.12, 8), limbGeo(V(0.25, 6.95, 0.1), top, 0.12, 0.03, 7)];
+  const woods = [limb(V(0, -0.5, 0), V(0.25, 7, 0.1), 0.17, 0.12, 8), limb(V(0.25, 6.95, 0.1), top, 0.12, 0.03, 7)];
   const l = cards();
   const heart = V(0.5, 10, 0);
   for (let i = 0; i < 8; i++) {
@@ -221,31 +255,31 @@ function birchTree() {
     const a = i * 2.4;
     const out = 1.9 - Math.abs(i - 3) * 0.22;
     const tip = V(0.4 + Math.cos(a) * out, y + 0.7, Math.sin(a) * out);
-    woods.push(limbGeo(V(0.3, y - 0.9, 0.1), tip, 0.045, 0.012, 5));
+    woods.push(limb(V(0.3, y - 0.9, 0.1), tip, 0.045, 0.012, 5));
     leafCloud(l, tip, 1.15, 9, 1.55, heart);
   }
-  return { trunk: mergeGeometries(woods), leaves: toGeo(l) };
+  return treeOf(woods, l, 1.4);
 }
 
-/* A forest pine about 25 m tall: a long bare trunk with the branches near the light. */
-function tallPine() {
+/* A forest pine about 25 m tall: a long bare trunk with the branches near the light.
+   In the open the branches start lower (`from`) and the crown is fuller. */
+export function tallPine(from = 9.2, tiers = 14, arms = 7) {
   const H = 25;
-  const woods = [limbGeo(V(0, -0.9, 0), V(0, 3, 0), 0.5, 0.34, 9), limbGeo(V(0, 2.95, 0), V(0, H, 0), 0.34, 0.03, 8)];
+  const woods = [limb(V(0, -0.9, 0), V(0, 3, 0), 0.5, 0.34, 9), limb(V(0, 2.95, 0), V(0, H, 0), 0.34, 0.03, 8)];
   // dead stubs below the crown
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 9 && from > 8; i++) {
     const a = i * 2.4;
     const y = 4 + i * 0.7;
     const len = 0.6 + rnd() * 1.3;
-    woods.push(limbGeo(V(0, y, 0), V(Math.cos(a) * len, y - 0.15 + rnd() * 0.4, Math.sin(a) * len), 0.045, 0.012, 4));
+    woods.push(limb(V(0, y, 0), V(Math.cos(a) * len, y - 0.15 + rnd() * 0.4, Math.sin(a) * len), 0.045, 0.012, 4));
   }
   const l = cards();
   const norm = (p) => V(p.x, 1.4, p.z).normalize();
-  const tiers = 14;
   for (let i = 0; i < tiers; i++) {
     const f = i / (tiers - 1);
-    const y = 9.2 + f * (H - 10.2);
+    const y = from + f * (H - 1 - from);
     const reach = 4.1 * Math.pow(1 - f, 0.75) * (0.55 + 0.45 * sstep(0, 0.2, f)) + 0.5;
-    const n = Math.round(7 - f * 3);
+    const n = Math.round(arms - f * 3);
     for (let k = 0; k < n; k++) {
       const a = i * 2.4 + (k / n) * TAU + (rnd() - 0.5) * 0.6;
       const droop = 0.34 - f * 0.5 + (rnd() - 0.5) * 0.22;
@@ -258,7 +292,7 @@ function tallPine() {
       }
     }
   }
-  return { trunk: mergeGeometries(woods), leaves: toGeo(l) };
+  return treeOf(woods, l, 1.4);
 }
 
 /* A fern about a metre across: arching fronds from one crown. */
@@ -272,7 +306,7 @@ function fernGeometry() {
     const len = 0.62 + rnd() * 0.26;
     const rise = 0.95 + rnd() * 0.45;
     const base = l.pos.length / 3;
-    const parts = 3;
+    const parts = 2;
     for (let i = 0; i <= parts; i++) {
       const f = i / parts;
       // up and over, like a fountain
@@ -293,11 +327,9 @@ function fernGeometry() {
   return toGeo(l);
 }
 
-/* A weathered boulder about 2 m across: a ball cut by flat breaks, then roughened. */
-function boulder(seed) {
-  const g = new THREE.IcosahedronGeometry(1, 5);
-  g.deleteAttribute('uv');
-  g.deleteAttribute('normal');
+/* A weathered boulder about 2 m across: a ball cut by flat breaks, then roughened.
+   Returns it in three levels of detail. */
+export function boulder(seed) {
   const cuts = [];
   for (let i = 0; i < 9; i++) {
     const y = 1 - (2 * (i + 0.5)) / 9;
@@ -305,6 +337,13 @@ function boulder(seed) {
     const r = Math.sqrt(1 - y * y);
     cuts.push([V(Math.cos(a) * r, y, Math.sin(a) * r).add(jitter(0.5)).normalize(), 0.64 + rnd() * 0.28]);
   }
+  return { fine: stone(4, seed, cuts), plain: stone(2, seed, cuts), rough: stone(1, seed, cuts) };
+}
+
+function stone(detail, seed, cuts) {
+  const g = new THREE.IcosahedronGeometry(1, detail);
+  g.deleteAttribute('uv');
+  g.deleteAttribute('normal');
   const pos = g.attributes.position;
   const p = V(0, 0, 0);
   for (let i = 0; i < pos.count; i++) {
@@ -341,7 +380,7 @@ function boulder(seed) {
 /* ── Running water ───────────────────────────────────────── */
 
 /* uv is in metres: across the stream and along it. falls: white water that drops. */
-function streamMaterial(falls = false) {
+export function streamMaterial(falls = false) {
   const t = natureTextures();
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.08, metalness: 0, envMapIntensity: 1.1, side: falls ? THREE.DoubleSide : THREE.FrontSide });
   mat.onBeforeCompile = (s) => {
@@ -363,11 +402,15 @@ function streamMaterial(falls = false) {
           float n1 = texture2D( tNoise, vec2( vRun.x * ${falls ? '0.06' : '0.085'}, ( vRun.y - go ) * ${falls ? '0.02' : '0.03'} ) ).g;
           float n2 = texture2D( tNoise, vec2( vRun.x * ${falls ? '0.17' : '0.31'}, ( vRun.y - go * 1.25 ) * ${falls ? '0.06' : '0.11'} ) ).b;
           ${falls ? '// ragged edges\n if ( abs( vRun.x ) > 2.5 + ( n2 - 0.5 ) * 3.4 + sin( vRun.y * 1.3 ) * 0.3 ) discard;' : ''}
+          ${falls === 'tall' ? `// a high fall comes apart into threads and veils, and the rock shows between them
+          float thread = texture2D( tNoise, vec2( vRun.x * 0.11, ( vRun.y - go ) * 0.011 ) ).b * 0.6 + texture2D( tNoise, vec2( vRun.x * 0.33 + 0.4, ( vRun.y - go * 1.4 ) * 0.019 ) ).g * 0.4;
+          if ( thread < 0.42 + 0.05 * abs( vRun.x ) ) discard;` : ''}
           // riffles stay where stones lie in the bed
           float bed = texture2D( tNoise, vRun * vec2( 0.03, 0.017 ) ).r;
           white = smoothstep( 0.52, 0.72, n1 * 0.5 + n2 * 0.5 + ( bed - 0.5 ) * 0.7 ${falls ? '+ 0.2' : ''} );
           vec3 deep = mix( vec3( 0.016, 0.03, 0.024 ), vec3( 0.05, 0.066, 0.045 ), bed );
           diffuseColor.rgb = mix( deep, vec3( 0.62, 0.68, 0.68 ), white );
+          ${falls === 'tall' ? 'diffuseColor.rgb = vec3( 0.3, 0.36, 0.38 ) * ( 0.75 + smoothstep( 0.44, 0.66, thread ) * 1.1 ); white = 0.8;' : ''}
         }`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix( roughness, 0.7, white );')
       .replace('#include <normal_fragment_maps>', falls ? '' : `
@@ -387,24 +430,88 @@ function streamMaterial(falls = false) {
 
 /* ── The whole forest ────────────────────────────────────── */
 
-/* Small plants: only the plots near the camera are drawn. */
-class Undergrowth {
-  constructor() {
+/* Everything that grows or lies along the road, in plots. Each plot shows one level of detail,
+   picked by how far it is from the camera, and small plants only show near it. */
+export class Planting {
+  constructor(group) {
+    this.group = group;
     this.plots = [];
-    this.reach = 110;
+    this.scale = 1;
+    this.all = { cast: true, receive: true, cull: true };
   }
 
-  add(mesh, far = 1) {
+  /* Show a mesh when its plot is from `near` to `far` metres away. shade: it stands for its
+     plot in the shadows of the whole circuit, which are drawn once. */
+  add(mesh, near = 0, far = Infinity, shade = false) {
     mesh.computeBoundingSphere();
-    this.plots.push({ mesh, c: mesh.boundingSphere.center, r: mesh.boundingSphere.radius, far });
+    mesh.userData.plot = true;
+    this.plots.push({ mesh, c: mesh.boundingSphere.center, r: mesh.boundingSphere.radius, near, far, shade });
+    this.group.add(mesh);
     return mesh;
   }
 
-  setQuality(q) { this.reach = { low: 45, medium: 75 }[q] ?? 110; }
+  /* levels: [[geometry, material, far, options], ...] from close by to far away. All levels
+     share the places and the colours of the same plants. */
+  levels(plot, tint, levels, shadeLevel = 1) {
+    let first = null;
+    let near = 0;
+    for (const [k, [geo, mat, far, o = this.all]] of levels.entries()) {
+      const mesh = plant(geo, mat, first ? [] : plot, { ...o, cull: true, tint: first ? null : tint });
+      if (first) {
+        mesh.instanceMatrix = first.instanceMatrix;
+        mesh.instanceColor = first.instanceColor;
+        mesh.count = plot.length;
+      } else first = mesh;
+      this.add(mesh, near, far, k === Math.min(shadeLevel, levels.length - 1));
+      near = far;
+    }
+  }
+
+  setQuality(q) { this.scale = { low: 0.55, medium: 0.75 }[q] ?? 1; }
 
   update(cam) {
-    for (const k of this.plots) k.mesh.visible = Math.hypot(cam.x - k.c.x, cam.z - k.c.z) - k.r < this.reach * k.far;
+    if (this.shade) return;
+    for (const k of this.plots) {
+      const d = Math.max(0, Math.hypot(cam.x - k.c.x, cam.z - k.c.z) - k.r) / this.scale;
+      k.mesh.visible = d >= k.near && d < k.far;
+    }
   }
+
+  /* The shadows of the whole circuit use one level for every plot, wherever the camera is. */
+  forShade(on) {
+    this.shade = on;
+    if (!on) for (const k of this.plots) k.mesh.visible = k.was;
+    else for (const k of this.plots) {
+      k.was = k.mesh.visible;
+      k.mesh.visible = k.shade;
+    }
+  }
+}
+
+export const green = (lo, hi, warm = 0.2) => (c) => {
+  const v = lo + rnd() * (hi - lo);
+  return c.setRGB(v * (0.7 + rnd() * warm), v, v * (0.82 + rnd() * 0.25));
+};
+export const spin = (s) => ({ rot: rnd() * TAU, ...s });
+
+/* Ferns and bushes for the floor of a wood. */
+export function undergrowth(land, fern) {
+  const nt = natureTextures();
+  const fernGeo = fernGeometry();
+  const fernMat = foliageMaterial(fern, { sway: 0.05, alphaTest: 0.4, through: 0.9, size: [128, 256], snowTop: 0.8 });
+  const bush = shrubGeometry();
+  const bushFew = thin(bush, 1.35);
+  const bushMat = foliageMaterial(nt.leaf, { sway: 0.02, alphaTest: 0.4, through: 0.8 });
+  return {
+    ferns: (plot) => land.add(plant(fernGeo, fernMat, plot, { receive: true, cull: true, tint: green(0.7, 1.25, 0.5) }), 0, 75),
+    bushes: (plot, tint = green(0.62, 1.1, 0.4)) => land.levels(plot, tint, [[bush, bushMat, 30], [bushFew, bushMat, 140]]),
+  };
+}
+
+/* Small stones need fewer faces than big ones. */
+export function boulders(land, g, mat, list) {
+  for (const plot of plots(list.filter((s) => s.scale >= 1), 80)) land.levels(plot, null, [[g.fine, mat, 34], [g.plain, mat, 110], [g.rough, mat, 260]]);
+  for (const plot of plots(list.filter((s) => s.scale < 1), 80)) land.levels(plot, null, [[g.plain, mat, 24], [g.rough, mat, 120]]);
 }
 
 export function* growForest(track, landOrder) {
@@ -760,67 +867,55 @@ export function* growForest(track, landOrder) {
   group.add(yield* buildForest({ far }));
 
   /* ── Draw them ── */
-  const spin = (s) => ({ rot: rnd() * TAU, ...s });
-  const green = (lo, hi, warm = 0.2) => (c) => {
-    const v = lo + rnd() * (hi - lo);
-    return c.setRGB(v * (0.7 + rnd() * warm), v, v * (0.82 + rnd() * 0.25));
-  };
   const bark = new THREE.MeshLambertMaterial({ map: nt.bark, color: 0xded6b8 });
   const white = new THREE.MeshLambertMaterial({ map: t.birch });
   const leafMat = foliageMaterial(nt.leaf, { sway: 0.007, alphaTest: 0.42, through: 0.62, snowTop: 0.6 });
   const needleMat = foliageMaterial(nt.fir, { sway: 0.004, alphaTest: 0.38, through: 0.5 });
-  const all = { cast: true, receive: true, cull: true };
+  const land = track.planting = new Planting(group);
+  const woods = { cast: true, receive: true };
+  const paper = foliageMaterial(nt.far, { sway: 0.002, alphaTest: 0.4, through: 0.3, size: [512, 256] });
+  const flat = { cast: false, receive: false };
+  const card = (kind, x, y) => farGeometry(kind).scale(x, y, x);
 
+  // near: the whole tree; farther: half the leaves; in the mist: two crossed pictures
+  const trees = (list, g, wood, leaf, picture, size, tint) => {
+    const painted = (c, s2) => tint(c, s2).multiplyScalar(0.9);
+    return plots(list, size).map((plot) => () => {
+      land.levels(plot, null, [[g.trunk, wood, 30, woods], [g.slim, wood, 95, woods]]);
+      land.levels(plot, painted, [[g.leaves, leaf, 30, woods], [g.few, leaf, 95, woods], [picture, paper, Infinity, flat]]);
+    });
+  };
+  const jobs = [];
   for (const [k, list] of arches.entries()) {
     const g = archTree([6.4, 4.6, 7.8][k], [1, 1.15, 0.8][k]);
-    for (const plot of plots(list, 80)) {
-      yield;
-      group.add(plant(g.trunk, bark, plot, all), plant(g.leaves, leafMat, plot, { ...all, tint: green(0.55, 0.95, 0.4) }));
-    }
+    jobs.push(...trees(list, g, bark, leafMat, card(2, 1.7, 1.85), 64, green(0.6, 1.05, 0.4)));
   }
-  {
-    const g = tallPine();
-    for (const plot of plots(pines.map(spin), 90)) {
-      yield;
-      group.add(plant(g.trunk, bark, plot, all), plant(g.leaves, needleMat, plot, { ...all, tint: green(0.62, 1.0) }));
-    }
+  jobs.push(...trees(pines.map(spin), tallPine(), bark, needleMat, card(0, 1.7, 2.5), 72, green(0.68, 1.1)));
+  jobs.push(...trees(birches.map(spin), birchTree(), white, leafMat, card(2, 0.5, 1.5), 90, green(0.9, 1.35, 0.4)));
+  for (const job of jobs) {
+    yield;
+    job();
   }
-  {
-    const g = birchTree();
-    for (const plot of plots(birches.map(spin), 110)) {
-      yield;
-      group.add(plant(g.trunk, white, plot, all), plant(g.leaves, leafMat, plot, { ...all, tint: green(0.85, 1.25, 0.4) }));
-    }
-  }
-  const low = track.undergrowth = new Undergrowth();
+  yield;
   {
     const g = firGeometry();
     const core = firCore();
     const coreMat = foliageMaterial(nt.conifer, { sway: 0.006, alphaTest: 0.4, through: 0.2, size: [256, 512] });
-    for (const plot of plots(firs.map(spin), 90)) {
+    for (const plot of plots(firs.map(spin), 64)) {
       yield;
-      group.add(low.add(plant(g.trunk, bark, plot, { receive: true, cull: true }), 1.6));
-      group.add(low.add(plant(g.leaves, needleMat, plot, { ...all, tint: green(0.75, 1.15) }), 1.6));
-      group.add(low.add(plant(core, coreMat, plot, { cull: true, tint: (c) => c.setRGB(0.62, 0.66, 0.58) }), 1.6));
+      land.add(plant(g.trunk, bark, plot, { receive: true, cull: true }), 0, 30);
+      land.add(plant(g.leaves, needleMat, plot, { ...land.all, tint: green(0.75, 1.15) }), 0, 42);
+      land.add(plant(core, coreMat, plot, { cull: true, tint: (c) => c.setRGB(0.62, 0.66, 0.58) }), 0, 170);
     }
   }
-  {
-    const fernMat = foliageMaterial(t.fern, { sway: 0.05, alphaTest: 0.4, through: 0.9, size: [128, 256], snowTop: 0.8 });
-    const g = fernGeometry();
-    for (const plot of plots(ferns.map(spin), 42)) group.add(low.add(plant(g, fernMat, plot, { receive: true, cull: true, tint: green(0.7, 1.25, 0.5) })));
-    yield;
-    const bush = shrubGeometry();
-    const bushMat = foliageMaterial(nt.leaf, { sway: 0.02, alphaTest: 0.4, through: 0.8 });
-    for (const plot of plots(shrubs.map(spin), 64)) group.add(low.add(plant(bush, bushMat, plot, { ...all, tint: green(0.62, 1.1, 0.4) }), 1.4));
-  }
+  const beds = undergrowth(land, t.fern);
+  for (const plot of plots(ferns.map(spin), 42)) beds.ferns(plot);
+  yield;
+  for (const plot of plots(shrubs.map(spin), 64)) beds.bushes(plot);
   const stoneMat = landMaterial({ litter: t.litter, rockiness: 0.62 });
   for (let k = 0; k < 3; k++) {
     yield;
-    const g = boulder(k + 1);
-    for (const plot of plots(rocks[k].map(spin), 80)) {
-      const mesh = plant(g, stoneMat, plot, all);
-      group.add(low.add(mesh, 2));
-    }
+    boulders(land, boulder(k + 1), stoneMat, rocks[k].map(spin));
   }
   yield;
 

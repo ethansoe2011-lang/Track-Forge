@@ -564,6 +564,15 @@ export const natureSteps = shared(function* paint() {
   return t;
 });
 
+/* How damp the road is. In the forest it never dries; elsewhere the last shower left wet stretches. */
+const DAMP = {
+  normal: { sunny: 0.3, cloudy: 0.48, sunset: 0.34, evening: 0.45 },
+  daytona: { sunny: 0.2, cloudy: 0.34, sunset: 0.3, evening: 0.62 },
+  mountain: { sunny: 0.42, cloudy: 0.58, sunset: 0.44, evening: 0.55 },
+  forest: { sunny: 0.85, cloudy: 0.85, sunset: 0.85, evening: 0.85 },
+};
+export const dampness = (scenery, weatherName) => (weatherName === 'rainy' ? 1 : weatherName === 'snowy' ? 0 : DAMP[scenery]?.[weatherName] ?? 0);
+
 /* ── Shader helpers ──────────────────────────────────────── */
 
 const MACRO_GLSL = /* glsl */ `
@@ -591,6 +600,8 @@ const COVERAGE_GLSL = /* glsl */ `
    through from behind, wind sway and snow cover. */
 export function foliageMaterial(map, { sway = 0.02, alphaTest = 0.42, through = 0.55, size = [256, 256], snowTop = 0.75, instanceVary = true } = {}) {
   const mat = new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide, alphaTest });
+  // leaves are too fine for soft shadow edges, and many lie behind each other
+  mat.defines = { ONE_TAP: '' };
   mat.onBeforeCompile = (s) => {
     s.uniforms.uTime = NATURE.uTime;
     s.uniforms.uSnow = NATURE.uSnow;
@@ -872,11 +883,15 @@ export function* dampRoad(mat, amount = 0.2) {
           // tyres have worn shallow ruts that hold the water
           float rut = smoothstep( 0.07, 0.0, abs( abs( vMapUv.x - 0.5 ) - 0.23 ) );
           float pool = clamp( d1.b * smoothstep( 0.3, 0.5, d2.r + rut * 0.14 ) + d2.b * 0.75, 0.0, 1.0 );
-          dampK = uDamp * mix( 0.5 + 0.3 * ( 1.0 - d1.g ), 1.0, pool );
+          // a drying road is wet in stretches, with water left in the deepest pools
+          float dry = texture2D( tDamp, vWthr.xz * 0.0071 + 0.17 ).r + ( d2.r - 0.5 ) * 0.4;
+          float wet = smoothstep( 0.66 - uDamp * 0.62, 0.8 - uDamp * 0.62, dry );
+          pool *= wet * min( 1.0, uDamp * 2.2 );
+          dampK = mix( uDamp * wet * ( 0.5 + 0.3 * ( 1.0 - d1.g ) ), 1.0, pool );
           dampR = mix( d1.g, 0.05, pool );
           diffuseColor.rgb *= 1.0 - dampK * 0.42;
         }
-        float roughnessFactor = mix( roughness, dampR, uDamp );`)
+        float roughnessFactor = mix( roughness, dampR, max( uDamp * step( 0.001, dampK ), dampK ) );`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         gl_FragColor.a = 1.0 - dampK * 0.95;`);
   };
@@ -1100,7 +1115,7 @@ export function shrubGeometry() {
 }
 
 /* Far tree: two crossed pictures. kind 0..2 picks the picture. */
-function farGeometry(kind) {
+export function farGeometry(kind) {
   const l = cards();
   const uv = [[0.04, 0, 0.29, 1], [0.273, 0, 0.5, 1], [0.515, 0, 0.985, 1]][kind];
   const w = kind === 2 ? 8.6 : 4.8;
@@ -1229,6 +1244,7 @@ export class GrassField {
     const base = toGeo(l);
 
     const mat = new THREE.MeshLambertMaterial({ map: t.tuft, side: THREE.DoubleSide, alphaTest: 0.35 });
+    mat.defines = { ONE_TAP: '' };
     mat.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, {
         uTime: NATURE.uTime,
@@ -1315,6 +1331,7 @@ export class GrassField {
       g.boundingSphere.radius += 2;
       const mesh = new THREE.Mesh(g, mat);
       mesh.receiveShadow = true;
+      mesh.userData.plot = true;
       this.group.add(mesh);
       this.chunks.push({ mesh, c: g.boundingSphere.center, r: g.boundingSphere.radius });
     }
@@ -1351,7 +1368,8 @@ export function buildWater(radius, y, centre) {
           vec2 b = texture2D( tRipple, vWat.zx * 0.0063 - vec2( uTime * 0.003, uTime * 0.005 ) ).rg - 0.5;
           vec2 k = ( a + b * 1.3 ) * 0.34;
           normal = normalize( ( viewMatrix * vec4( normalize( vec3( k.x, 1.0, k.y ) ), 0.0 ) ).xyz );
-        }`);
+        }`)
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\ngl_FragColor.a = 0.25;');
   };
   mat.customProgramCacheKey = () => 'water';
   const mesh = new THREE.Mesh(new THREE.CircleGeometry(radius, 64), mat);

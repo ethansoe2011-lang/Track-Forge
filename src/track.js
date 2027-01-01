@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { runNow, shared } from './steps.js';
 import {
-  natureSteps, landMaterial, weather, dampRoad, buildTerrain, buildForest, buildWater, GrassField,
+  natureSteps, landMaterial, weather, dampRoad, dampness, buildTerrain, buildForest, buildWater, GrassField,
 } from './nature.js';
 import { joinParts } from './carkit.js';
 import { forestSteps, growForest } from './forest.js';
+import { planBrook, growPark, growInfield, growPass } from './roadside.js';
 
 // the land shader is the dearest one: draw it after the cars, trees and walls that hide parts of it
 const LAND_ORDER = 5;
@@ -1103,7 +1104,7 @@ export class Track {
   update(dt, cam = null) {
     if (this.boostMap) this.boostMap.offset.y -= dt * 1.6;
     if (this.grass && cam) this.grass.update(cam);
-    if (this.undergrowth && cam) this.undergrowth.update(cam);
+    if (this.planting && cam) this.planting.update(cam);
   }
 
   /* Height and slope a jump ramp adds to the road at distance s and lateral offset lat. */
@@ -2080,6 +2081,7 @@ export class Track {
     const pitSpot = this.placePitBuilding(hw);
     this.addPitFootprints();
     const standSpot = this.placeBuilding(0.02, -this.pitSide, 22.5, hw + 14.5, hw + 28.5);
+    const brook = planBrook(this);
     const inKeepOut = (x, z) => this.inFootprint(x, z, 4);
 
     const near = [];
@@ -2179,6 +2181,7 @@ export class Track {
       shrubs.push({ x, y: this.vergeY(idx, side, dist), z, scale: 0.8 + Math.random() * 1.3 });
     }
     this.group.add(yield* buildForest({ near, far, shrubs }));
+    yield* growPark(this, brook);
     yield* this.addGrass();
 
     yield;
@@ -2770,6 +2773,8 @@ export class Track {
     }
 
     yield;
+    yield* growInfield(this);
+    yield;
     // woods beyond the stadium rim
     const far = [];
     yield* this.plantWoods(far, 3000, { from: hw + 130, treeLine: 400, oak: 0.7 });
@@ -3172,6 +3177,9 @@ export class Track {
     yield* this.plantWoods(far, 15000, { from: 175, treeLine: 140, oak: 0.03, floor: -80 });
     this.group.add(yield* buildForest({ near, far, shrubs }));
 
+    yield* growPass(this, {
+      slices: sliceIds, cliff: cliffPos, cliffRows, inReach, outReach, onSlope, tunnel: tunnelCenter, crest: cliffTopSpots,
+    });
     yield;
     // rough grass on the first metres of the drop, just past the wall
     const chunks = [];
@@ -3273,7 +3281,7 @@ export class Track {
 
   setQuality(q) {
     if (this.grass) this.grass.setQuality(q);
-    if (this.undergrowth) this.undergrowth.setQuality(q);
+    if (this.planting) this.planting.setQuality(q);
   }
 
   /* Match ground, road and vegetation to the selected environment. */
@@ -3294,9 +3302,7 @@ export class Track {
         : (wet ? maps.wetAsphalt : maps.asphalt);
     this.roadMat.roughness = snowy ? 0.6 : 0.86;
     this.roadMat.metalness = 0;
-    // under the trees the road never dries
-    const damp = snowy ? 0 : wet ? 1 : isForest ? 0.85 : 0;
-    this.roadMat.userData.uDamp.value = damp;
+    this.roadMat.userData.uDamp.value = dampness(this.scenery, key);
     this.roadMat.envMapIntensity = wet && !isForest ? 1.6 : 0.8;
     this.roadMat.color.set(isMountain ? '#fff1e0' : '#ffffff');
     this.roadMat.needsUpdate = true;
@@ -3321,6 +3327,9 @@ export class Track {
     if (this.water) {
       this.water.material.color.set({ sunny: '#16313a', cloudy: '#1d3038', rainy: '#1a262d', snowy: '#4a5d69', sunset: '#2b2a35', evening: '#050a14' }[key]);
     }
+    // the spray takes the light of the day
+    if (this.sprayMat) this.sprayMat.color.set({ sunny: '#dfe8ea', cloudy: '#a9b4b9', rainy: '#8d979c', snowy: '#c4cdd2', sunset: '#d9a98c', evening: '#1d2530' }[key]);
+    if (this.lakeMat) this.lakeMat.color.set({ sunny: '#1d4650', cloudy: '#27404a', rainy: '#1c2b33', snowy: '#56707c', sunset: '#33323f', evening: '#070d14' }[key]);
     if (this.lampMat) {
       this.lampMat.emissiveIntensity = {
         sunny: 0.04, cloudy: 0.18, rainy: 2.2, snowy: 1.9, sunset: 1.4, evening: 4.2,
@@ -3407,7 +3416,7 @@ export class Track {
      working out the same places again in every frame. */
   freeze() {
     const keep = new Set();
-    for (const name of ['grass', 'forest']) this.group.getObjectByName(name)?.traverse((o) => keep.add(o));
+    for (const name of ['grass', 'forest', 'roadside']) this.group.getObjectByName(name)?.traverse((o) => keep.add(o));
     const live = new Set(Object.values(this).filter((v) => v?.isMaterial));
     if (this.water) live.add(this.water.material);
     joinParts(this.group, keep, { still: true, live, maxTris: 2500 });
@@ -3417,6 +3426,7 @@ export class Track {
 
   dispose() {
     this.group.traverse((obj) => {
+      if (obj.isInstancedMesh) obj.dispose();
       if (obj.geometry) obj.geometry.dispose();
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
